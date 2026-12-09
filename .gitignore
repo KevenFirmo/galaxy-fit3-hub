@@ -1,0 +1,24 @@
+# Firmware binaries & proprietary Samsung dumps (never commit)
+*.bin
+*.fwd
+*.res
+*.f3m
+*.f3x
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Build & IDE caches
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+__pycache__/
+*.pyc
+local/
+logs/
+*.log
+.DS_Store
+Thumbs.db
