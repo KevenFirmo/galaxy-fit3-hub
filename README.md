@@ -11,7 +11,7 @@ Combina um **app Android companheiro (`Fit3 Hub`)**, **apps nativos em C + LVGL 
 ### 1. Live Map & Navegação Turn-by-Turn (`android/` + `watch/apps/map.c`)
 - **Mapa em tempo real na pulseira (256 × 296 px, 16 cores AMOLED)** transmitido via Bluetooth RFCOMM (canal 29) em blocos únicos `.f3m` com verificação CRC32.
 - **Integração com Google Maps e Waze:** lê automaticamente notificações de navegação, exibe seta de curva, distância, nome da rua, barra de progresso de proximidade e vibração háptica antes da curva.
-- **Rota azul OSRM + pré-carregamento assíncrono de tiles OpenStreetMap:** download paralelo em 4 threads, cache em RAM + disco e tabela LUT RGB555 para codificação rápida (~2 ms/frame).
+- **Rota azul OSRM + tiles Esri/OpenStreetMap (com suporte opcional a Mapbox):** download paralelo em 4 threads, cache em RAM + disco e tabela LUT RGB555 para codificação rápida (~2 ms/frame).
 - **GPS contínuo com tela bloqueada:** Foreground Service `location|connectedDevice`, `PARTIAL_WAKE_LOCK` e fusão de provedores (`GPS`, `FUSED`, `PASSIVE`, `NETWORK`).
 - **3 temas visuais** (AMOLED Dark, Sol Forte, Minimal), auto-zoom por velocidade, modo eco e alerta de velocidade.
 
@@ -25,9 +25,10 @@ Injetado diretamente na página de respostas rápidas das notificações da puls
 | **`T9`** | Teclado numérico 3 × 4 clássico |
 | **`DES`** | Área de desenho de letras (unistroke) com atalhos de gesto (esquerda = apagar, direita = espaço) |
 
-### 3. Apps Extras para o Application Hub (`watch/apps/`)
+### 3. Apps Extras, Application Hub & Watchfaces Nativas (`watch/` + `docs/`)
+- **`watch/hub.c` — Application Hub (Grade 2 colunas + Lista):** interface renovada estilo watchOS com modo grade em 2 colunas (alternável para lista), reordenação e textos em PT-BR.
 - **`todo.c` — Lista de Tarefas (To-Do):** sincronização de checklist com horários direto do celular (`/user/todo.dat`).
-- **`watchface.c` — Watchface Customizável:** editor visual no app Android com prévia AMOLED ao vivo.
+- **`watchface.c` & `NativeWatchfaceBuilder.kt` — Watchfaces Customizáveis:** editor visual na UI WebView do app Android com suporte a watchface `.f3x` e geração/instalação de watchfaces nativas (`LQ_WF`) documentadas em `docs/watchface_format.md`.
 
 ---
 
@@ -35,17 +36,21 @@ Injetado diretamente na página de respostas rápidas das notificações da puls
 
 ```text
 galaxy-fit3-hub/
-├── android/                  # App Android companheiro (Kotlin / Gradle)
-│   └── app/src/main/java/com/fit3/livemap/
-│       ├── MainActivity.kt             # UI (Mapa, To-Do, Watchface & Instalador .f3x)
-│       ├── MapSyncService.kt           # Serviço GPS + Bluetooth em 2º plano
-│       ├── OsmTileRenderer.kt          # Renderização de tiles OSM + rota azul + HUD
-│       ├── F3mEncoder.kt               # Codificador .f3m 4-bit com LUT RGB555
-│       ├── Fit3RfcommClient.kt         # Cliente Bluetooth RFCOMM persistente (ch 29)
-│       ├── NavNotificationListener.kt  # Leitor de notificações Google Maps / Waze
-│       ├── OsrmRouter.kt               # Roteamento OSRM + geocodificação Nominatim
-│       ├── TodoSync.kt / WatchfaceSync.kt / F3xInstaller.kt
+├── android/                  # App Android companheiro (Kotlin / WebView UI / Gradle)
+│   └── app/src/main/
+│       ├── assets/ui/index.html        # Interface moderna WebView (Mapa, To-Do, Watchface & Ajustes)
+│       └── java/com/fit3/livemap/
+│           ├── MainActivity.kt             # Bridge WebView + controles nativos
+│           ├── MapSyncService.kt           # Serviço GPS + Bluetooth em 2º plano
+│           ├── OsmTileRenderer.kt          # Renderização de tiles Esri/OSM/Mapbox + rota azul + HUD
+│           ├── F3mEncoder.kt               # Codificador .f3m 4-bit com LUT RGB555
+│           ├── Fit3RfcommClient.kt         # Cliente Bluetooth RFCOMM persistente (ch 29)
+│           ├── NavNotificationListener.kt  # Leitor de notificações Google Maps / Waze
+│           ├── OsrmRouter.kt               # Roteamento OSRM + geocodificação Nominatim
+│           ├── NativeWatchfaceBuilder.kt   # Gerador de watchfaces nativas LQ_WF
+│           └── TodoSync.kt / WatchfaceSync.kt / F3xInstaller.kt
 ├── watch/
+│   ├── hub.c                 # Application Hub (Grade 2 colunas estilo watchOS + Lista)
 │   ├── apps/
 │   │   ├── map.c             # App nativo Live Map (.f3x)
 │   │   ├── todo.c            # App nativo To-Do (.f3x)
@@ -53,10 +58,13 @@ galaxy-fit3-hub/
 │   └── keyboard/
 │       ├── kbd.c             # Teclado de resposta (Q2 animado, QWE+Swipe, T9, DES)
 │       └── hw_tpl.h          # Templates de reconhecimento de desenho
+├── docs/
+│   └── watchface_format.md   # Especificação do formato nativo de watchfaces (LQ_WF)
 ├── tools/
 │   ├── build_pt_dict.py      # Gera /user/pt_dict.bin (dicionário PT-BR para Swipe/Autocomplete)
 │   ├── fit3_map_sender.py    # Envio de frames .f3m de teste pelo PC
 │   ├── fit3_todo_sync.py     # Sincronização de To-Do pelo PC
+│   ├── fit3_wf_editor.py     # Inspetor/editor CLI de watchfaces nativas LQ_WF
 │   └── *_icon.png            # Ícones 64×64 dos apps .f3x
 ```
 

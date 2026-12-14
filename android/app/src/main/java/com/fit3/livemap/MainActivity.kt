@@ -1,14 +1,15 @@
 package com.fit3.livemap
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,33 +17,29 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
-import android.text.TextUtils
-import android.view.Gravity
-import android.view.View
-import android.widget.EditText
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.TextView
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
+import android.webkit.WebView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
-import com.google.android.material.switchmaterial.SwitchMaterial
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
  * Fit3 Hub: Unified Android Companion for Samsung Galaxy Fit3
- *  - Tab 0: Mapa (Live Map + OSRM Blue Route + Battery Saver + Google Maps/Waze Auto-Sync)
- *  - Tab 1: To-Do (Checklist editor + instant Bluetooth sync to /user/todo.dat)
- *  - Tab 2: Watchface & Apps (Visual Watchface Editor + live AMOLED preview + .f3x Installer)
+ * Hosts the Apple/iOS-style WebView UI (assets/ui/index.html) bridged directly
+ * to all native services without changing any underlying sync/BLE/rendering logic.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -50,104 +47,63 @@ class MainActivity : AppCompatActivity() {
         const val DEFAULT_MAC = "AA:BB:CC:DD:EE:FF"
     }
 
-    private val bgDark = Color.parseColor("#0D1117")
-    private val cardBg = Color.parseColor("#161D27")
-    private val cardStroke = Color.parseColor("#263244")
-    private val textPrimary = Color.parseColor("#F3F6FA")
-    private val textMuted = Color.parseColor("#8FA1B8")
-    private val accentBlue = Color.parseColor("#2D82FF")
-
-    // Tabs
-    private lateinit var btnTabMap: MaterialButton
-    private lateinit var btnTabTodo: MaterialButton
-    private lateinit var btnTabWf: MaterialButton
-    private lateinit var paneMap: LinearLayout
-    private lateinit var paneTodo: LinearLayout
-    private lateinit var paneWf: LinearLayout
+    private lateinit var webView: WebView
+    private var webReady = false
     private var activeTab = 0
 
-    // Header & Map Tab
-    private lateinit var tvStatusBadge: TextView
-    private lateinit var tvNavBanner: TextView
-    private lateinit var tvRouteBadge: TextView
-    private lateinit var ivPreview: ImageView
-    private lateinit var btnToggle: MaterialButton
-    private lateinit var btnTestWatch: MaterialButton
-    private lateinit var etSearch: EditText
-    private lateinit var tvZoomValue: TextView
-    private lateinit var sbZoom: SeekBar
-    private lateinit var swAutoZoom: SwitchMaterial
-    private lateinit var btnThemeDark: MaterialButton
-    private lateinit var btnThemeSun: MaterialButton
-    private lateinit var btnThemeMin: MaterialButton
-    private lateinit var btnSpeed1: MaterialButton
-    private lateinit var btnSpeed2: MaterialButton
-    private lateinit var btnSpeed5: MaterialButton
-    private lateinit var swSmartSkip: SwitchMaterial
-    private lateinit var swTurnsOnly: SwitchMaterial
-    private lateinit var swAutoKeepOn: SwitchMaterial
-    private lateinit var btnLim0: MaterialButton
-    private lateinit var btnLim60: MaterialButton
-    private lateinit var btnLim80: MaterialButton
-    private lateinit var btnLim100: MaterialButton
-    private lateinit var swAutoMaps: SwitchMaterial
-    private lateinit var btnNotifPerm: MaterialButton
-    private lateinit var btnBatteryPerm: MaterialButton
-    private lateinit var btnBgLocPerm: MaterialButton
-
-    // To-Do Tab
     private val todoItems = mutableListOf<TodoSync.Task>()
-    private lateinit var etNewTodoTime: EditText
-    private lateinit var etNewTodo: EditText
-    private lateinit var todoListBox: LinearLayout
-    private lateinit var tvTodoStatus: TextView
-    private lateinit var btnSendTodo: MaterialButton
-
-    // Watchface & Apps Tab
     private var wfCfg = WatchfaceSync.Config()
-    private lateinit var ivWfPreview: ImageView
-    private lateinit var btnWfLay0: MaterialButton
-    private lateinit var btnWfLay1: MaterialButton
-    private lateinit var btnWfLay2: MaterialButton
-    private lateinit var etWfTag: EditText
-    private lateinit var tvWfStatus: TextView
-    private lateinit var btnSendWf: MaterialButton
-    private lateinit var btnInstallF3x: MaterialButton
-    private lateinit var tvF3xStatus: TextView
-    private lateinit var etMac: EditText
+    private var nativeWfCfg = NativeWatchfaceBuilder.NativeConfig()
 
     private var selectedZoom = 17
-    private var selectedInterval = 2
+    private var selectedInterval = 0
     private var selectedTheme = OsmTileRenderer.MapTheme.DARK
     private var selectedSpeedLimit = 0
+    private var currentMac = DEFAULT_MAC
+    private var autoStartMaps = true
+    private var routeBadgeText = ""
+    private var customNavBanner = ""
+    private var lastPushedPreview: Bitmap? = null
+
     private val ioScope = CoroutineScope(Dispatchers.IO)
     private lateinit var previewRenderer: OsmTileRenderer
 
     private val f3xPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) installPickedF3x(uri)
     }
+    private val wfPhotoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) loadPickedWfPhoto(uri)
+    }
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val uiPoller = object : Runnable {
         override fun run() {
-            refreshUiState()
+            pushStateToWeb()
             uiHandler.postDelayed(this, 800L)
         }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.parseColor("#F2F2F7")
+        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = true
 
         previewRenderer = OsmTileRenderer(File(cacheDir, "osm_tiles"))
         val prefs = getSharedPreferences("fit3_map", MODE_PRIVATE)
+        currentMac = prefs.getString("mac", DEFAULT_MAC).orEmpty().ifBlank { DEFAULT_MAC }
         selectedZoom = prefs.getInt("zoom", 17).coerceIn(14, 19)
-        selectedInterval = prefs.getInt("interval", 2).coerceIn(1, 5)
+        selectedInterval = prefs.getInt("interval", 0).coerceIn(0, 5)
         selectedTheme = OsmTileRenderer.MapTheme.fromId(prefs.getString("theme", "dark"))
         selectedSpeedLimit = prefs.getInt("speed_limit", 0)
+        autoStartMaps = prefs.getBoolean("auto_start_maps", true)
 
         MapSyncService.currentZoom = selectedZoom
         MapSyncService.currentTheme = selectedTheme
         MapSyncService.autoZoomEnabled = prefs.getBoolean("auto_zoom", true)
+        MapSyncService.view25DEnabled = prefs.getBoolean("view_25d", true)
+        MapSyncService.mapboxToken = prefs.getString("mapbox_token", "").orEmpty().trim()
         MapSyncService.smartSkipEnabled = prefs.getBoolean("smart_skip", true)
         MapSyncService.turnsOnlyEco = prefs.getBoolean("turns_only_eco", false)
         MapSyncService.autoKeepOn = prefs.getBoolean("auto_keep_on", true)
@@ -164,7 +120,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             todoItems.addAll(
                 listOf(
-                    TodoSync.Task("08:00", "Beber agua"),
+                    TodoSync.Task("08:00", "Beber água"),
                     TodoSync.Task("12:00", "Treino do dia"),
                     TodoSync.Task("17:30", "Passar mercado"),
                     TodoSync.Task("19:00", "Estudar 30 min")
@@ -186,402 +142,378 @@ class MainActivity : AppCompatActivity() {
             tagText = prefs.getString("wf_tag", "Fit3 Hub").orEmpty()
         )
 
-        val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgDark)
+        webView = WebView(this).apply {
+            layoutParams = android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#F2F2F7"))
+            isVerticalScrollBarEnabled = true
+            isHorizontalScrollBarEnabled = false
+            isNestedScrollingEnabled = true
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                allowFileAccess = true
+                allowContentAccess = true
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
+            addJavascriptInterface(Fit3Bridge(), "Fit3Bridge")
+            loadUrl("file:///android_asset/ui/index.html")
         }
+        setContentView(webView)
 
-        // ---- Top Header + 3-Tab Switcher ----
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#111720"))
-            setPadding(dp(18), dp(18), dp(18), dp(12))
-        }
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(12))
-        }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
-            text = "Fit3 Hub"
-            textSize = 23f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(textPrimary)
-        })
-        titleCol.addView(TextView(this).apply {
-            text = "Mapa · To-Do · Watchface · Apps"
-            textSize = 12f
-            setTextColor(textMuted)
-        })
-        tvStatusBadge = TextView(this).apply {
-            text = "Pronto"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = pillBg(Color.parseColor("#2A3546"), dp(20).toFloat())
-        }
-        headerRow.addView(titleCol)
-        headerRow.addView(tvStatusBadge)
-        topBar.addView(headerRow)
-
-        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnTabMap = chipBtn("Mapa") { switchTab(0) }
-        btnTabTodo = chipBtn("To-Do") { switchTab(1) }
-        btnTabWf = chipBtn("Watchface") { switchTab(2) }
-        tabRow.addView(btnTabMap); tabRow.addView(spaceX(dp(8)))
-        tabRow.addView(btnTabTodo); tabRow.addView(spaceX(dp(8)))
-        tabRow.addView(btnTabWf)
-        topBar.addView(tabRow)
-        outer.addView(topBar)
-
-        // ---- Scrollable Body ----
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            isFillViewport = true
-        }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(28))
-        }
-
-        paneMap = buildMapPane(prefs)
-        paneTodo = buildTodoPane()
-        paneWf = buildWatchfacePane(prefs)
-
-        body.addView(paneMap)
-        body.addView(paneTodo)
-        body.addView(paneWf)
-        scroll.addView(body)
-        outer.addView(scroll)
-        setContentView(outer)
-
-        switchTab(0)
-        updateControlsUi()
-        refreshTodoRows()
-        refreshWfPreview()
-        refreshUiState()
-        refreshLocalPreview()
         requestRuntimePermissions()
         handleShareIntent(intent)
     }
 
-    private fun switchTab(idx: Int) {
-        activeTab = idx
-        paneMap.visibility = if (idx == 0) View.VISIBLE else View.GONE
-        paneTodo.visibility = if (idx == 1) View.VISIBLE else View.GONE
-        paneWf.visibility = if (idx == 2) View.VISIBLE else View.GONE
-        val on = accentBlue
-        val off = Color.parseColor("#202A38")
-        btnTabMap.setBackgroundColor(if (idx == 0) on else off)
-        btnTabTodo.setBackgroundColor(if (idx == 1) on else off)
-        btnTabWf.setBackgroundColor(if (idx == 2) on else off)
-        if (idx == 2) refreshWfPreview()
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (activeTab != 0 && webReady) {
+            evalJs("switchTab(0)")
+        } else {
+            super.onBackPressed()
+        }
     }
 
-    // ==================== TAB 0: MAPA ====================
-    private fun buildMapPane(prefs: android.content.SharedPreferences): LinearLayout {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleShareIntent(intent) }
+    override fun onResume() { super.onResume(); pushStateToWeb(); uiHandler.post(uiPoller) }
+    override fun onPause() { super.onPause(); uiHandler.removeCallbacks(uiPoller) }
 
-        // Live Watch Preview Card
-        val previewCard = makeCard()
-        val previewCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+    // ==================== JS BRIDGE ====================
+    inner class Fit3Bridge {
+        @JavascriptInterface
+        fun onWebReady() = runOnUiThread {
+            webReady = true
+            pushStateToWeb()
+            pushTodosToWeb()
+            refreshLocalPreview()
+            refreshWfPreview()
         }
-        tvNavBanner = TextView(this).apply {
-            text = "Aguardando rota do Google Maps / Waze"
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(textPrimary)
-            gravity = Gravity.CENTER
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            background = pillBg(Color.parseColor("#1E2A3A"), dp(12).toFloat())
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
+
+        @JavascriptInterface
+        fun onTabChanged(idx: Int) = runOnUiThread {
+            activeTab = idx
+            if (idx == 1) refreshLocalPreview()
+            if (idx == 2) pushTodosToWeb()
+            if (idx == 3) refreshWfPreview()
         }
-        tvRouteBadge = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#7CC0FF"))
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            setPadding(0, 0, 0, dp(8))
+
+        @JavascriptInterface
+        fun toggleSync() = runOnUiThread { this@MainActivity.toggleSync() }
+
+        @JavascriptInterface
+        fun sendTestFrame() = runOnUiThread { sendTestFrameToWatch() }
+
+        @JavascriptInterface
+        fun routeTo(query: String) = runOnUiThread { routeToQuery(query) }
+
+        @JavascriptInterface
+        fun clearRoute() = runOnUiThread {
+            NavNotificationListener.clearNav()
+            MapSyncService.clearRouteState()
+            routeBadgeText = ""
+            refreshLocalPreview()
+            if (MapSyncService.isRunning) MapSyncService.triggerImmediateUpdate()
+            pushStateToWeb()
+            showWebToast("Rota limpa")
         }
-        val watchFrame = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.BLACK)
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(2), Color.parseColor("#33445C"))
+
+        @JavascriptInterface
+        fun useFavorite(key: String, label: String) = runOnUiThread {
+            val saved = getSharedPreferences("fit3_map", MODE_PRIVATE).getString(key, "").orEmpty()
+            if (saved.isNotBlank()) routeToQuery(saved)
+            else showWebToast("Digite um endereço e segure '$label' para salvar")
+        }
+
+        @JavascriptInterface
+        fun saveFavorite(key: String, query: String, label: String) = runOnUiThread {
+            if (query.isNotBlank()) {
+                getSharedPreferences("fit3_map", MODE_PRIVATE).edit().putString(key, query).apply()
+                showWebToast("Favorito '$label' salvo")
+            } else {
+                showWebToast("Digite um endereço antes de segurar '$label'")
             }
         }
-        ivPreview = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(196), dp(227))
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.parseColor("#12161C"))
-        }
-        watchFrame.addView(ivPreview)
-        previewCol.addView(tvNavBanner)
-        previewCol.addView(tvRouteBadge)
-        previewCol.addView(watchFrame)
-        previewCard.addView(previewCol)
-        col.addView(previewCard)
 
-        // Primary Start/Stop + Test Row
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
+        @JavascriptInterface
+        fun setIntervalSec(sec: Int) = runOnUiThread {
+            selectedInterval = sec.coerceIn(0, 5)
+            saveSettings()
+            pushStateToWeb()
         }
-        btnToggle = MaterialButton(this).apply {
-            text = "Iniciar Mapa"
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            cornerRadius = dp(16)
-            setBackgroundColor(accentBlue)
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1.4f)
-            setOnClickListener { toggleSync() }
-        }
-        btnTestWatch = MaterialButton(this).apply {
-            text = "Testar"
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            cornerRadius = dp(16)
-            setBackgroundColor(Color.parseColor("#243041"))
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 0.7f)
-            setOnClickListener { sendTestFrameToWatch() }
-        }
-        actionRow.addView(btnToggle); actionRow.addView(spaceX(dp(10))); actionRow.addView(btnTestWatch)
-        col.addView(actionRow)
 
-        // Destination Search + Casa / Trabalho
-        val destCard = makeCard()
-        val destCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        destCol.addView(sectionLabel("DESTINO RAPIDO (ROTA AZUL)"))
-        val searchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(8)) }
-        etSearch = inputField("Digite endereco ou local...").apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f) }
-        val btnGo = MaterialButton(this).apply {
-            text = "Ir"; textSize = 14f; setTextColor(Color.WHITE); setBackgroundColor(accentBlue)
-            cornerRadius = dp(12); insetTop = 0; insetBottom = 0
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(44))
-            setOnClickListener { val q = etSearch.text.toString().trim(); if (q.isNotEmpty()) routeToQuery(q) }
-        }
-        searchRow.addView(etSearch); searchRow.addView(spaceX(dp(8))); searchRow.addView(btnGo)
-        destCol.addView(searchRow)
-
-        val favRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnCasa = chipBtn("Casa") {
-            val saved = prefs.getString("fav_casa", "").orEmpty()
-            if (saved.isNotBlank()) routeToQuery(saved) else showRouteMsg("Digite acima e segure 'Casa' para salvar")
-        }.apply {
-            setOnLongClickListener {
-                val q = etSearch.text.toString().trim()
-                if (q.isNotBlank()) { prefs.edit().putString("fav_casa", q).apply(); showRouteMsg("Favorito 'Casa' salvo!") }
-                true
-            }
-        }
-        val btnTrab = chipBtn("Trabalho") {
-            val saved = prefs.getString("fav_trab", "").orEmpty()
-            if (saved.isNotBlank()) routeToQuery(saved) else showRouteMsg("Digite acima e segure 'Trabalho' para salvar")
-        }.apply {
-            setOnLongClickListener {
-                val q = etSearch.text.toString().trim()
-                if (q.isNotBlank()) { prefs.edit().putString("fav_trab", q).apply(); showRouteMsg("Favorito 'Trabalho' salvo!") }
-                true
-            }
-        }
-        val btnClear = chipBtn("Limpar") {
-            MapSyncService.futureRoute = emptyList(); MapSyncService.destination = null; MapSyncService.destinationLabel = ""
-            tvRouteBadge.visibility = View.GONE; refreshLocalPreview()
+        @JavascriptInterface
+        fun setZoom(z: Int) = runOnUiThread {
+            selectedZoom = z.coerceIn(14, 19)
+            saveSettings()
+            refreshLocalPreview()
             if (MapSyncService.isRunning) MapSyncService.triggerImmediateUpdate()
         }
-        favRow.addView(btnCasa); favRow.addView(spaceX(dp(8))); favRow.addView(btnTrab); favRow.addView(spaceX(dp(8))); favRow.addView(btnClear)
-        destCol.addView(favRow)
-        destCard.addView(destCol)
-        col.addView(destCard)
 
-        // Battery Saver Card
-        val ecoCard = makeCard()
-        val ecoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        ecoCol.addView(sectionLabel("ECONOMIA DE BATERIA"))
-        val speedRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(6)) }
-        btnSpeed1 = chipBtn("Fluido (1s)") { selectedInterval = 1; saveSettings(); updateControlsUi() }
-        btnSpeed2 = chipBtn("Equil. (2s)") { selectedInterval = 2; saveSettings(); updateControlsUi() }
-        btnSpeed5 = chipBtn("Eco (5s)") { selectedInterval = 5; saveSettings(); updateControlsUi() }
-        speedRow.addView(btnSpeed1); speedRow.addView(spaceX(dp(8))); speedRow.addView(btnSpeed2); speedRow.addView(spaceX(dp(8))); speedRow.addView(btnSpeed5)
-        ecoCol.addView(speedRow)
-
-        swSmartSkip = makeSwitch("Pular envio parado (semaforo)", MapSyncService.smartSkipEnabled) { MapSyncService.smartSkipEnabled = it; saveSettings() }
-        swTurnsOnly = makeSwitch("Modo Estrada (so perto de curvas <=300m)", MapSyncService.turnsOnlyEco) { MapSyncService.turnsOnlyEco = it; saveSettings() }
-        swAutoKeepOn = makeSwitch("Tela acesa automatica so durante rota", MapSyncService.autoKeepOn) { MapSyncService.autoKeepOn = it; saveSettings() }
-        ecoCol.addView(swSmartSkip); ecoCol.addView(swTurnsOnly); ecoCol.addView(swAutoKeepOn)
-        ecoCard.addView(ecoCol)
-        col.addView(ecoCard)
-
-        // Visual, Zoom & Speed Limit Card
-        val ctrlCard = makeCard()
-        val ctrlCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        ctrlCol.addView(sectionLabel("VISUAL, ZOOM E ALERTA DE VELOCIDADE"))
-        swAutoZoom = makeSwitch("Auto-Zoom pela velocidade", MapSyncService.autoZoomEnabled) { MapSyncService.autoZoomEnabled = it; saveSettings() }
-        ctrlCol.addView(swAutoZoom)
-        tvZoomValue = TextView(this).apply { textSize = 14f; setTypeface(null, Typeface.BOLD); setTextColor(textPrimary); setPadding(0, dp(4), 0, dp(4)) }
-        ctrlCol.addView(tvZoomValue)
-        sbZoom = SeekBar(this).apply {
-            max = 5; progress = selectedZoom - 14
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { selectedZoom = 14 + p; updateControlsUi() }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) { saveSettings(); refreshLocalPreview(); if (MapSyncService.isRunning) MapSyncService.triggerImmediateUpdate() }
-            })
+        @JavascriptInterface
+        fun setMapTheme(id: String) = runOnUiThread {
+            selectedTheme = OsmTileRenderer.MapTheme.fromId(id)
+            saveSettings()
+            refreshLocalPreview()
+            if (MapSyncService.isRunning) MapSyncService.triggerImmediateUpdate()
         }
-        ctrlCol.addView(sbZoom)
 
-        val themeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(10)) }
-        btnThemeDark = chipBtn("AMOLED") { setTheme(OsmTileRenderer.MapTheme.DARK) }
-        btnThemeSun = chipBtn("Sol Forte") { setTheme(OsmTileRenderer.MapTheme.SUN) }
-        btnThemeMin = chipBtn("Minimal") { setTheme(OsmTileRenderer.MapTheme.MINIMAL) }
-        themeRow.addView(btnThemeDark); themeRow.addView(spaceX(dp(8))); themeRow.addView(btnThemeSun); themeRow.addView(spaceX(dp(8))); themeRow.addView(btnThemeMin)
-        ctrlCol.addView(themeRow)
-
-        ctrlCol.addView(TextView(this).apply { text = "Alerta limite de velocidade (km/h)"; textSize = 12f; setTextColor(textMuted); setPadding(0, 0, 0, dp(6)) })
-        val limRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnLim0 = chipBtn("Off") { setSpeedLimit(0) }
-        btnLim60 = chipBtn("60") { setSpeedLimit(60) }
-        btnLim80 = chipBtn("80") { setSpeedLimit(80) }
-        btnLim100 = chipBtn("100") { setSpeedLimit(100) }
-        limRow.addView(btnLim0); limRow.addView(spaceX(dp(6))); limRow.addView(btnLim60); limRow.addView(spaceX(dp(6))); limRow.addView(btnLim80); limRow.addView(spaceX(dp(6))); limRow.addView(btnLim100)
-        ctrlCol.addView(limRow)
-        ctrlCard.addView(ctrlCol)
-        col.addView(ctrlCard)
-
-        // Google Maps Automation Card
-        val mapsCard = makeCard()
-        val mapsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        mapsCol.addView(sectionLabel("AUTOMACAO GOOGLE MAPS & WAZE"))
-        swAutoMaps = makeSwitch("Enviar automaticamente ao abrir rota", prefs.getBoolean("auto_start_maps", true)) {
-            prefs.edit().putBoolean("auto_start_maps", it).apply()
+        @JavascriptInterface
+        fun setMapboxToken(token: String) = runOnUiThread {
+            MapSyncService.mapboxToken = token.trim()
+            saveSettings()
+            refreshLocalPreview()
+            if (MapSyncService.isRunning) MapSyncService.triggerImmediateUpdate()
+            val msg = if (MapSyncService.mapboxToken.startsWith("pk.")) "Mapbox ativo" else "Usando mapa Esri"
+            customNavBanner = msg
+            pushStateToWeb()
+            showWebToast(msg)
         }
-        mapsCol.addView(swAutoMaps)
-        btnNotifPerm = MaterialButton(this).apply {
-            textSize = 13f; cornerRadius = dp(12)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(4) }
-            setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+
+        @JavascriptInterface
+        fun setSpeedLimit(lim: Int) = runOnUiThread {
+            selectedSpeedLimit = lim
+            MapSyncService.speedLimitKmh = lim
+            saveSettings()
+            pushStateToWeb()
         }
-        btnBatteryPerm = MaterialButton(this).apply {
-            textSize = 13f; cornerRadius = dp(12)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(8) }
-            setOnClickListener {
-                try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply { data = Uri.parse("package:$packageName") }) }
-                catch (_: Exception) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+
+        @JavascriptInterface
+        fun setBoolSetting(key: String, value: Boolean) = runOnUiThread {
+            when (key) {
+                "smart_skip" -> MapSyncService.smartSkipEnabled = value
+                "turns_only_eco" -> MapSyncService.turnsOnlyEco = value
+                "auto_keep_on" -> MapSyncService.autoKeepOn = value
+                "view_25d" -> { MapSyncService.view25DEnabled = value; refreshLocalPreview() }
+                "auto_zoom" -> MapSyncService.autoZoomEnabled = value
+                "auto_start_maps" -> autoStartMaps = value
+            }
+            saveSettings()
+        }
+
+        @JavascriptInterface
+        fun openNotifPerm() = runOnUiThread {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+
+        @JavascriptInterface
+        fun openBatteryPerm() = runOnUiThread {
+            try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply { data = Uri.parse("package:$packageName") }) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
+
+        @JavascriptInterface
+        fun openBgLocPerm() = runOnUiThread { requestBackgroundLocationPermission() }
+
+        @JavascriptInterface
+        fun addTodo(time: String, title: String) = runOnUiThread {
+            if (title.isNotBlank() && todoItems.size < 16) {
+                todoItems.add(TodoSync.Task(time.trim().take(5), title.trim()))
+                saveTodoItems()
+                pushTodosToWeb()
             }
         }
-        btnBgLocPerm = MaterialButton(this).apply {
-            textSize = 13f; cornerRadius = dp(12)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(8) }
-            setOnClickListener { requestBackgroundLocationPermission() }
+
+        @JavascriptInterface
+        fun deleteTodo(index: Int) = runOnUiThread {
+            if (index in todoItems.indices) {
+                todoItems.removeAt(index)
+                saveTodoItems()
+                pushTodosToWeb()
+            }
         }
-        mapsCol.addView(btnNotifPerm); mapsCol.addView(btnBatteryPerm); mapsCol.addView(btnBgLocPerm)
-        mapsCard.addView(mapsCol)
-        col.addView(mapsCard)
 
-        return col
-    }
+        @JavascriptInterface
+        fun sendTodo() = runOnUiThread { sendTodoToWatch() }
 
-    // ==================== TAB 1: TO-DO LIST ====================
-    private fun buildTodoPane(): LinearLayout {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        @JavascriptInterface
+        fun installBundledF3x(assetPath: String, slot: Int, label: String) = runOnUiThread {
+            this@MainActivity.installBundledF3x(assetPath, slot, label)
+        }
 
-        val card = makeCard()
-        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        inner.addView(sectionLabel("MINHA LISTA TO-DO (ATE 16 TAREFAS)"))
+        @JavascriptInterface
+        fun installBundledFile(assetPath: String, remotePath: String, label: String) = runOnUiThread {
+            this@MainActivity.installBundledFile(assetPath, remotePath, label)
+        }
 
-        val addRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(10)) }
-        etNewTodoTime = inputField("14:30").apply { layoutParams = LinearLayout.LayoutParams(dp(74), dp(44)) }
-        etNewTodo = inputField("Nova tarefa...").apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f) }
-        val btnAdd = MaterialButton(this).apply {
-            text = "+"; textSize = 18f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#1D8F52"))
-            cornerRadius = dp(12); insetTop = 0; insetBottom = 0
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(44))
-            setOnClickListener {
-                val tm = etNewTodoTime.text.toString().trim().take(5)
-                val txt = etNewTodo.text.toString().trim()
-                if (txt.isNotEmpty() && todoItems.size < 16) {
-                    todoItems.add(TodoSync.Task(tm, txt))
-                    etNewTodoTime.setText("")
-                    etNewTodo.setText("")
-                    saveTodoItems()
-                    refreshTodoRows()
+        @JavascriptInterface
+        fun pickF3x() = runOnUiThread { f3xPicker.launch(arrayOf("*/*")) }
+
+        @JavascriptInterface
+        fun pickWfPhoto() = runOnUiThread { wfPhotoPicker.launch("image/*") }
+
+        @JavascriptInterface
+        fun clearWfPhoto() = runOnUiThread {
+            nativeWfCfg = nativeWfCfg.copy(bgPhoto = null)
+            refreshWfPreview()
+            showWebToast("Foto removida")
+        }
+
+        @JavascriptInterface
+        fun setWfOption(key: String, value: Int) = runOnUiThread {
+            val colors = listOf(
+                Color.rgb(10, 132, 255),
+                Color.rgb(48, 209, 88),
+                Color.rgb(245, 185, 50),
+                Color.rgb(255, 85, 85),
+                Color.WHITE
+            )
+            when (key) {
+                "layout" -> { wfCfg = wfCfg.copy(layout = value); nativeWfCfg = nativeWfCfg.copy(layout = value) }
+                "font" -> nativeWfCfg = nativeWfCfg.copy(fontStyle = value)
+                "pos" -> nativeWfCfg = nativeWfCfg.copy(clockPos = value)
+                "slot" -> nativeWfCfg = nativeWfCfg.copy(slotIndex = value.coerceIn(1, 3))
+                "metrics" -> nativeWfCfg = nativeWfCfg.copy(showMetrics = value != 0)
+                "color" -> {
+                    val rgb = colors.getOrElse(value) { colors[0] }
+                    wfCfg = wfCfg.copy(accentRgb = rgb)
+                    nativeWfCfg = nativeWfCfg.copy(minColor = rgb, metricColor = rgb)
                 }
             }
+            saveAndRefreshWf()
         }
-        addRow.addView(etNewTodoTime); addRow.addView(spaceX(dp(6))); addRow.addView(etNewTodo); addRow.addView(spaceX(dp(6))); addRow.addView(btnAdd)
-        inner.addView(addRow)
 
-        todoListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        inner.addView(todoListBox)
+        @JavascriptInterface
+        fun sendWatchface() = runOnUiThread { sendWatchfaceToWatch() }
 
-        btnSendTodo = MaterialButton(this).apply {
-            text = "Enviar Lista para a Pulseira"
-            textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1D8F52")); cornerRadius = dp(14)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(12) }
-            setOnClickListener { sendTodoToWatch() }
+        @JavascriptInterface
+        fun sendHubWatchface() = runOnUiThread { sendHubWatchfaceToWatch() }
+
+        @JavascriptInterface
+        fun restoreWfManager() = runOnUiThread { restoreWatchfaceManagerOnWatch() }
+
+        @JavascriptInterface
+        fun setMac(mac: String) = runOnUiThread {
+            currentMac = mac.trim().ifBlank { DEFAULT_MAC }
+            saveSettings()
+            showWebToast("MAC salvo")
         }
-        inner.addView(btnSendTodo)
-
-        tvTodoStatus = TextView(this).apply {
-            text = "Toque no 'X' para remover. Depois de enviar, abra o app To-Do na pulseira (ou toque em Sync)."
-            textSize = 12f; setTextColor(textMuted); setPadding(0, dp(8), 0, 0)
-        }
-        inner.addView(tvTodoStatus)
-        card.addView(inner)
-        col.addView(card)
-        return col
     }
 
-    private fun refreshTodoRows() {
-        todoListBox.removeAllViews()
-        if (todoItems.isEmpty()) {
-            todoListBox.addView(TextView(this).apply {
-                text = "Nenhuma tarefa adicionada."
-                textSize = 13f; setTextColor(textMuted); setPadding(0, dp(8), 0, dp(8))
-            })
-            return
+    // ==================== NATIVE -> WEB PUSH ====================
+    private fun evalJs(script: String) {
+        if (!webReady) return
+        runOnUiThread { webView.evaluateJavascript(script, null) }
+    }
+
+    private fun showWebToast(msg: String) {
+        evalJs("window.onToast(${JSONObject.quote(msg)})")
+    }
+
+    private fun pushStateToWeb() {
+        if (!webReady) return
+        val running = MapSyncService.isRunning
+        val status = MapSyncService.lastStatus
+        val isErr = running && status.startsWith("Erro")
+        val nav = NavNotificationListener.current
+        val banner = when {
+            nav.active -> {
+                val dist = if (nav.distTurnM >= 1000) String.format("%.1f km", nav.distTurnM / 1000f) else "${nav.distTurnM} m"
+                val eta = if (nav.etaMin > 0) " · ${nav.etaMin} min" else ""
+                "$dist · ${nav.street}$eta"
+            }
+            running -> status
+            customNavBanner.isNotBlank() -> customNavBanner
+            else -> "Aguardando rota do Google Maps ou Waze"
         }
-        todoItems.forEachIndexed { idx, item ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(8), dp(8), dp(8))
-                background = pillBg(Color.parseColor("#0D1117"), dp(12).toFloat())
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-            }
-            val labelTxt = if (item.time.isNotBlank()) "[${item.time}]  ${item.title}" else "${idx + 1}. ${item.title}"
-            row.addView(TextView(this).apply {
-                text = labelTxt
-                textSize = 14f; setTextColor(textPrimary)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+
+        if (MapSyncService.destination == null && MapSyncService.futureRoute.isEmpty() && routeBadgeText.startsWith("Rota ativa:")) {
+            routeBadgeText = ""
+        }
+
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val obj = JSONObject().apply {
+            put("running", running)
+            put("isErr", isErr)
+            put("navBanner", banner)
+            put("routeBadge", routeBadgeText)
+            put("speedKmh", if (running) 0 else 42)
+            put("interval", selectedInterval)
+            put("zoom", selectedZoom)
+            put("theme", selectedTheme.id)
+            put("speedLimit", selectedSpeedLimit)
+            put("smartSkip", MapSyncService.smartSkipEnabled)
+            put("turnsOnly", MapSyncService.turnsOnlyEco)
+            put("autoKeepOn", MapSyncService.autoKeepOn)
+            put("view25D", MapSyncService.view25DEnabled)
+            put("autoZoom", MapSyncService.autoZoomEnabled)
+            put("autoMaps", autoStartMaps)
+            put("mapboxToken", MapSyncService.mapboxToken)
+            put("mac", currentMac)
+            put("notifOk", isNotificationListenerEnabled())
+            put("batOk", pm.isIgnoringBatteryOptimizations(packageName))
+            put("bgLocOk", isBackgroundLocationGranted())
+        }
+        evalJs("window.applyState($obj)")
+
+        val liveBmp = MapSyncService.lastPreview
+        if (liveBmp != null && liveBmp !== lastPushedPreview) {
+            lastPushedPreview = liveBmp
+            pushBitmapAsync(liveBmp, "window.setMapPreview")
+        }
+    }
+
+    private fun pushTodosToWeb() {
+        val arr = JSONArray()
+        todoItems.forEach { t ->
+            arr.put(JSONObject().apply {
+                put("time", t.time)
+                put("title", t.title)
             })
-            val btnDel = MaterialButton(this).apply {
-                text = "X"; textSize = 12f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#8A2E2E"))
-                cornerRadius = dp(10); insetTop = 0; insetBottom = 0
-                layoutParams = LinearLayout.LayoutParams(dp(38), dp(34))
-                setOnClickListener {
-                    todoItems.removeAt(idx)
-                    saveTodoItems()
-                    refreshTodoRows()
-                }
+        }
+        evalJs("window.renderTodos($arr)")
+    }
+
+    private fun pushBitmapAsync(bmp: Bitmap, jsFn: String) {
+        ioScope.launch {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            withContext(Dispatchers.Main) {
+                evalJs("$jsFn('data:image/jpeg;base64,$b64')")
             }
-            row.addView(btnDel)
-            todoListBox.addView(row)
+        }
+    }
+
+    // ==================== NATIVE ACTIONS (UNMODIFIED LOGIC) ====================
+    private fun installBundledF3x(assetPath: String, slot: Int, label: String) {
+        ioScope.launch {
+            var ok = false
+            val msg = try {
+                val bytes = assets.open(assetPath).use { it.readBytes() }
+                val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                if (MapSyncService.isRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
+                ok = true
+                F3xInstaller.install(bt, currentMac, bytes, slot) + " (reabra o Hub na pulseira)"
+            } catch (e: Throwable) {
+                "Erro ao instalar $label: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                evalJs("window.onStoreResult(${JSONObject.quote(msg)}, $ok)")
+            }
+        }
+    }
+
+    private fun installBundledFile(assetPath: String, remotePath: String, label: String) {
+        ioScope.launch {
+            var ok = false
+            val msg = try {
+                val bytes = assets.open(assetPath).use { it.readBytes() }
+                val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                if (MapSyncService.isRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
+                val client = Fit3RfcommClient(bt)
+                try { client.sendFile(currentMac, bytes, remotePath) } finally { client.close() }
+                ok = true
+                "$label enviado (${bytes.size / 1024} KB)"
+            } catch (e: Throwable) {
+                "Erro ao enviar $label: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                evalJs("window.onStoreResult(${JSONObject.quote(msg)}, $ok)")
+            }
         }
     }
 
@@ -592,213 +524,123 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendTodoToWatch() {
-        val mac = etMac.text.toString().trim().ifBlank { DEFAULT_MAC }
-        btnSendTodo.isEnabled = false
-        tvTodoStatus.text = "Enviando ${todoItems.size} tarefas via Bluetooth..."
+        evalJs("window.onTodoStatus(${JSONObject.quote("Enviando ${todoItems.size} tarefas via Bluetooth...")}, null)")
         ioScope.launch {
+            var toast = "Lista enviada para a pulseira"
             val msg = try {
                 val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-                val wasRunning = MapSyncService.isRunning
-                if (wasRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
-                TodoSync.send(bt, mac, todoItems.toList())
-                "Enviado! ${todoItems.size} tarefas salvas na pulseira (toque em Sync no To-Do)."
+                if (MapSyncService.isRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
+                TodoSync.send(bt, currentMac, todoItems.toList())
+                "Enviado! ${todoItems.size} tarefas salvas na pulseira (abra o To-Do ou toque em Sync)."
             } catch (e: Throwable) {
+                toast = "Erro Bluetooth ao enviar To-Do"
                 "Erro BT ao enviar To-Do: ${e.message}"
             }
             withContext(Dispatchers.Main) {
-                btnSendTodo.isEnabled = true
-                tvTodoStatus.text = msg
+                evalJs("window.onTodoStatus(${JSONObject.quote(msg)}, ${JSONObject.quote(toast)})")
             }
         }
-    }
-
-    // ==================== TAB 2: WATCHFACE EDITOR & .F3X INSTALLER ====================
-    private fun buildWatchfacePane(prefs: android.content.SharedPreferences): LinearLayout {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        // Live Watchface Preview
-        val prevCard = makeCard()
-        val prevCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-        prevCol.addView(sectionLabel("EDITOR DE WATCHFACE (PREVIA AO VIVO)"))
-        val bezel = LinearLayout(this).apply {
-            gravity = Gravity.CENTER; setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.BLACK); cornerRadius = dp(26).toFloat(); setStroke(dp(2), Color.parseColor("#33445C"))
-            }
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
-        }
-        ivWfPreview = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(168), dp(264))
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        bezel.addView(ivWfPreview)
-        prevCol.addView(bezel)
-        prevCard.addView(prevCol)
-        col.addView(prevCard)
-
-        // Style & Complications Card
-        val edCard = makeCard()
-        val edCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        edCol.addView(sectionLabel("ESTILO DO RELOGIO"))
-        val layRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(10)) }
-        btnWfLay0 = chipBtn("Empilhado") { wfCfg = wfCfg.copy(layout = 0); saveAndRefreshWf() }
-        btnWfLay1 = chipBtn("Horizontal") { wfCfg = wfCfg.copy(layout = 1); saveAndRefreshWf() }
-        btnWfLay2 = chipBtn("Minimal") { wfCfg = wfCfg.copy(layout = 2); saveAndRefreshWf() }
-        layRow.addView(btnWfLay0); layRow.addView(spaceX(dp(8))); layRow.addView(btnWfLay1); layRow.addView(spaceX(dp(8))); layRow.addView(btnWfLay2)
-        edCol.addView(layRow)
-
-        edCol.addView(TextView(this).apply { text = "Cor de destaque"; textSize = 12f; setTextColor(textMuted); setPadding(0, 0, 0, dp(6)) })
-        val accRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(10)) }
-        val accents = listOf(
-            "Azul" to Color.rgb(45, 130, 255),
-            "Verde" to Color.rgb(0, 224, 130),
-            "Ouro" to Color.rgb(245, 185, 50),
-            "Coral" to Color.rgb(255, 85, 85),
-            "Branco" to Color.WHITE
-        )
-        accents.forEachIndexed { i, (nm, rgb) ->
-            accRow.addView(chipBtn(nm) { wfCfg = wfCfg.copy(accentRgb = rgb); saveAndRefreshWf() }.apply {
-                setBackgroundColor(if (rgb == Color.WHITE) Color.parseColor("#5A6577") else rgb)
-            })
-            if (i < accents.lastIndex) accRow.addView(spaceX(dp(5)))
-        }
-        edCol.addView(accRow)
-
-        edCol.addView(TextView(this).apply { text = "Cor de fundo"; textSize = 12f; setTextColor(textMuted); setPadding(0, 0, 0, dp(6)) })
-        val bgRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(10)) }
-        val bgs = listOf(
-            "AMOLED" to Color.BLACK,
-            "Marinho" to Color.rgb(10, 24, 48),
-            "Verde" to Color.rgb(10, 34, 24),
-            "Grafite" to Color.rgb(24, 28, 36)
-        )
-        bgs.forEachIndexed { i, (nm, rgb) ->
-            bgRow.addView(chipBtn(nm) { wfCfg = wfCfg.copy(bgRgb = rgb); saveAndRefreshWf() }.apply { setBackgroundColor(Color.parseColor("#243041")) })
-            if (i < bgs.lastIndex) bgRow.addView(spaceX(dp(6)))
-        }
-        edCol.addView(bgRow)
-
-        edCol.addView(sectionLabel("ITENS / WIDGETS"))
-        edCol.addView(makeSwitch("Mostrar Data (dia/mes)", wfCfg.showDate) { wfCfg = wfCfg.copy(showDate = it); saveAndRefreshWf() })
-        edCol.addView(makeSwitch("Mostrar Segundos", wfCfg.showSeconds) { wfCfg = wfCfg.copy(showSeconds = it); saveAndRefreshWf() })
-        edCol.addView(makeSwitch("Widget Clima (temperatura real)", wfCfg.showWeather) { wfCfg = wfCfg.copy(showWeather = it); saveAndRefreshWf() })
-        edCol.addView(makeSwitch("Widget Bateria do Celular (%)", wfCfg.showBatt) { wfCfg = wfCfg.copy(showBatt = it); saveAndRefreshWf() })
-        edCol.addView(makeSwitch("Texto personalizado no rodape", wfCfg.showTag) { wfCfg = wfCfg.copy(showTag = it); saveAndRefreshWf() })
-
-        etWfTag = inputField("Texto no rodape (ex: Seu Nome)").apply {
-            setText(wfCfg.tagText)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(8) }
-        }
-        edCol.addView(etWfTag)
-
-        btnSendWf = MaterialButton(this).apply {
-            text = "Aplicar Watchface na Pulseira"
-            textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE)
-            setBackgroundColor(accentBlue); cornerRadius = dp(14)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(12) }
-            setOnClickListener { sendWatchfaceToWatch() }
-        }
-        edCol.addView(btnSendWf)
-
-        tvWfStatus = TextView(this).apply {
-            text = "A watchface sincroniza hora exata, data, clima e bateria do celular via Bluetooth."
-            textSize = 12f; setTextColor(textMuted); setPadding(0, dp(8), 0, 0)
-        }
-        edCol.addView(tvWfStatus)
-        edCard.addView(edCol)
-        col.addView(edCard)
-
-        // Device MAC & .f3x Installer Card
-        val devCard = makeCard()
-        val devCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        devCol.addView(sectionLabel("GALAXY FIT3 & INSTALADOR DE APPS (.F3X)"))
-        etMac = inputField(DEFAULT_MAC).apply {
-            setText(prefs.getString("mac", DEFAULT_MAC))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(8); bottomMargin = dp(10) }
-        }
-        devCol.addView(etMac)
-        btnInstallF3x = MaterialButton(this).apply {
-            text = "Instalar app .f3x na Pulseira (sem PC)"
-            textSize = 13f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#2A3B52")); cornerRadius = dp(12)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46))
-            setOnClickListener { f3xPicker.launch(arrayOf("*/*")) }
-        }
-        devCol.addView(btnInstallF3x)
-        tvF3xStatus = TextView(this).apply {
-            text = "Escolha qualquer arquivo .f3x no celular (Live Map, To-Do, Watchface) para instalar direto no Hub."
-            textSize = 12f; setTextColor(textMuted); setPadding(0, dp(6), 0, 0)
-        }
-        devCol.addView(tvF3xStatus)
-        devCard.addView(devCol)
-        col.addView(devCard)
-
-        return col
     }
 
     private fun saveAndRefreshWf() {
-        wfCfg = wfCfg.copy(tagText = etWfTag.text.toString().trim().ifBlank { "Fit3 Hub" })
         getSharedPreferences("fit3_map", MODE_PRIVATE).edit()
             .putInt("wf_layout", wfCfg.layout)
             .putInt("wf_bg", wfCfg.bgRgb)
             .putInt("wf_card", wfCfg.cardRgb)
             .putInt("wf_accent", wfCfg.accentRgb)
-            .putBoolean("wf_date", wfCfg.showDate)
-            .putBoolean("wf_weather", wfCfg.showWeather)
-            .putBoolean("wf_batt", wfCfg.showBatt)
-            .putBoolean("wf_tag_on", wfCfg.showTag)
-            .putBoolean("wf_sec", wfCfg.showSeconds)
-            .putString("wf_tag", wfCfg.tagText)
             .apply()
         refreshWfPreview()
     }
 
-    private fun refreshWfPreview() {
-        val on = accentBlue
-        val off = Color.parseColor("#243041")
-        btnWfLay0.setBackgroundColor(if (wfCfg.layout == 0) on else off)
-        btnWfLay1.setBackgroundColor(if (wfCfg.layout == 1) on else off)
-        btnWfLay2.setBackgroundColor(if (wfCfg.layout == 2) on else off)
-        val batt = WatchfaceSync.getPhoneBatteryPct(this)
-        ivWfPreview.setImageBitmap(WatchfaceSync.renderPreview(wfCfg, battPct = batt))
-    }
-
-    private fun sendWatchfaceToWatch() {
-        saveAndRefreshWf()
-        val mac = etMac.text.toString().trim().ifBlank { DEFAULT_MAC }
-        btnSendWf.isEnabled = false
-        tvWfStatus.text = "Buscando clima e enviando Watchface via Bluetooth..."
+    private fun loadPickedWfPhoto(uri: Uri) {
         ioScope.launch {
-            val msg = try {
-                val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-                val wasRunning = MapSyncService.isRunning
-                if (wasRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
-                WatchfaceSync.send(this@MainActivity, bt, mac, wfCfg, MapSyncService.lastLat, MapSyncService.lastLon)
-                "Watchface aplicada com sucesso! Abra o app Watchface na pulseira."
-            } catch (e: Throwable) {
-                "Erro BT ao enviar Watchface: ${e.message}"
-            }
+            val bmp = try {
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            } catch (_: Throwable) { null }
             withContext(Dispatchers.Main) {
-                btnSendWf.isEnabled = true
-                tvWfStatus.text = msg
+                if (bmp != null) {
+                    nativeWfCfg = nativeWfCfg.copy(bgPhoto = bmp)
+                    refreshWfPreview()
+                    evalJs("window.onWfStatus(${JSONObject.quote("Foto carregada! Ajuste posição/cor e toque em Instalar no seletor nativo.")}, ${JSONObject.quote("Foto carregada")})")
+                } else {
+                    evalJs("window.onWfStatus(${JSONObject.quote("Não foi possível carregar a imagem escolhida.")}, null)")
+                }
             }
         }
     }
 
-    // ==================== SHARED LOGIC ====================
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleShareIntent(intent) }
-    override fun onResume() { super.onResume(); refreshUiState(); uiHandler.post(uiPoller) }
-    override fun onPause() { super.onPause(); uiHandler.removeCallbacks(uiPoller) }
+    private fun refreshWfPreview() {
+        val bmp = NativeWatchfaceBuilder.renderPreview(nativeWfCfg)
+        pushBitmapAsync(bmp, "window.setWfPreview")
+    }
 
-    private fun showRouteMsg(msg: String) {
-        tvRouteBadge.visibility = View.VISIBLE
-        tvRouteBadge.text = msg
+    private fun sendWatchfaceToWatch() {
+        saveAndRefreshWf()
+        evalJs("window.onWfStatus(${JSONObject.quote("Preparando Watchface nativa (Slot ${nativeWfCfg.slotIndex})...")}, null)")
+        ioScope.launch {
+            var toast = "Watchface instalada"
+            val msg = try {
+                val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                if (MapSyncService.isRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
+                NativeWatchfaceBuilder.installNative(bt, currentMac, nativeWfCfg) { step ->
+                    uiHandler.post { evalJs("window.onWfStatus(${JSONObject.quote(step)}, null)") }
+                }
+                "Instalada no Slot ${nativeWfCfg.slotIndex}! Reinicie a pulseira e segure a tela inicial para selecionar (use 'Restaurar Galaxy Wearable' se o app da Samsung travar)."
+            } catch (e: Throwable) {
+                toast = "Erro ao instalar watchface"
+                "Erro BT ao instalar Watchface nativa: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                evalJs("window.onWfStatus(${JSONObject.quote(msg)}, ${JSONObject.quote(toast)})")
+            }
+        }
+    }
+
+    private fun sendHubWatchfaceToWatch() {
+        saveAndRefreshWf()
+        evalJs("window.onWfStatus(${JSONObject.quote("Enviando Watchface para o app do Hub...")}, null)")
+        ioScope.launch {
+            var toast = "Watchface enviada ao Hub"
+            val msg = try {
+                val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                if (MapSyncService.isRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
+                WatchfaceSync.send(this@MainActivity, bt, currentMac, wfCfg, MapSyncService.lastLat, MapSyncService.lastLon)
+                "Enviada! Abra o app Watchface no Hub da pulseira (não altera o Galaxy Wearable)."
+            } catch (e: Throwable) {
+                toast = "Erro ao enviar Watchface"
+                "Erro BT ao enviar Watchface para o Hub: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                evalJs("window.onWfStatus(${JSONObject.quote(msg)}, ${JSONObject.quote(toast)})")
+            }
+        }
+    }
+
+    private fun restoreWatchfaceManagerOnWatch() {
+        evalJs("window.onWfStatus(${JSONObject.quote("Restaurando seletor original (wf_manager.cfg)...")}, null)")
+        ioScope.launch {
+            var toast = "Seletor restaurado"
+            val msg = try {
+                val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                if (MapSyncService.isRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
+                val stock = try { assets.open("f3x/wf_manager_stock.cfg").use { it.readBytes() } } catch (_: Throwable) { null }
+                NativeWatchfaceBuilder.restoreManagerCfg(bt, currentMac, stock) { step ->
+                    uiHandler.post { evalJs("window.onWfStatus(${JSONObject.quote(step)}, null)") }
+                }
+            } catch (e: Throwable) {
+                toast = "Erro ao restaurar"
+                "Erro BT ao restaurar wf_manager.cfg: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                evalJs("window.onWfStatus(${JSONObject.quote(msg)}, ${JSONObject.quote(toast)})")
+            }
+        }
     }
 
     private fun routeToQuery(query: String) {
-        switchTab(0)
-        showRouteMsg("Calculando rota azul para '$query'...")
+        evalJs("switchTab(1)")
+        routeBadgeText = "Calculando rota para '$query'..."
+        pushStateToWeb()
         ioScope.launch {
             val res = OsrmRouter.resolveAndRoute(MapSyncService.lastLat, MapSyncService.lastLon, query)
             withContext(Dispatchers.Main) {
@@ -806,12 +648,15 @@ class MainActivity : AppCompatActivity() {
                     MapSyncService.futureRoute = res.points
                     MapSyncService.destination = OsmTileRenderer.GeoPoint(res.destLat, res.destLon)
                     MapSyncService.destinationLabel = res.destName
-                    showRouteMsg("Rota azul ativa: ${res.destName} (${res.points.size} pts)")
+                    routeBadgeText = "Rota ativa: ${res.destName}"
                     refreshLocalPreview()
                     if (!MapSyncService.isRunning) toggleSync() else MapSyncService.triggerImmediateUpdate()
+                    showWebToast("Rota calculada")
                 } else {
-                    showRouteMsg("Nao foi possivel encontrar '$query'")
+                    routeBadgeText = "Não foi possível encontrar '$query'"
+                    showWebToast("Destino não encontrado")
                 }
+                pushStateToWeb()
             }
         }
     }
@@ -823,16 +668,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun installPickedF3x(uri: Uri) {
-        val mac = etMac.text.toString().trim().ifBlank { DEFAULT_MAC }
-        btnInstallF3x.isEnabled = false
-        tvF3xStatus.text = "Validando e enviando .f3x via Bluetooth..."
+        evalJs("window.onF3xStatus(${JSONObject.quote("Validando e enviando .f3x via Bluetooth...")}, null)")
         ioScope.launch {
+            var toast = "App .f3x instalado"
             val result = try {
                 val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("Nao foi possivel ler o arquivo")
+                    ?: throw IllegalStateException("Não foi possível ler o arquivo")
                 val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-                val wasRunning = MapSyncService.isRunning
-                if (wasRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
+                if (MapSyncService.isRunning) stopService(Intent(this@MainActivity, MapSyncService::class.java))
                 val info = F3xInstaller.validate(bytes)
                 val slot = when {
                     info.name.equals("Live Map", true) -> 0
@@ -840,80 +683,94 @@ class MainActivity : AppCompatActivity() {
                     info.name.equals("Watchface", true) -> 2
                     else -> 3
                 }
-                F3xInstaller.install(bt, mac, bytes, slot)
+                F3xInstaller.install(bt, currentMac, bytes, slot)
             } catch (e: Throwable) {
+                toast = "Erro ao instalar .f3x"
                 "Erro ao instalar .f3x: ${e.message}"
             }
             withContext(Dispatchers.Main) {
-                btnInstallF3x.isEnabled = true
-                tvF3xStatus.text = result
+                evalJs("window.onF3xStatus(${JSONObject.quote(result)}, ${JSONObject.quote(toast)})")
             }
         }
     }
 
-    private fun setTheme(theme: OsmTileRenderer.MapTheme) {
-        selectedTheme = theme; saveSettings(); updateControlsUi(); refreshLocalPreview()
-        if (MapSyncService.isRunning) MapSyncService.triggerImmediateUpdate()
-    }
-
-    private fun setSpeedLimit(limit: Int) {
-        selectedSpeedLimit = limit; MapSyncService.speedLimitKmh = limit; saveSettings(); updateControlsUi()
-    }
-
     private fun refreshLocalPreview() {
         ioScope.launch {
+            val nav = NavNotificationListener.current
+            val navFresh = nav.active && (System.currentTimeMillis() - nav.updatedAtMs < 120_000L)
+            val hasManualRoute = MapSyncService.futureRoute.size >= 2 || MapSyncService.destination != null
             val bmp = previewRenderer.render(
-                lat = MapSyncService.lastLat, lon = MapSyncService.lastLon, zoom = selectedZoom,
-                headingDeg = 0f, trackUp = false, theme = selectedTheme, speedKmh = 42,
-                futureRoute = MapSyncService.futureRoute, destination = MapSyncService.destination,
-                navActive = true, turnCode = 3, distTurnM = 70, overSpeed = selectedSpeedLimit in 1..41
+                lat = MapSyncService.lastLat,
+                lon = MapSyncService.lastLon,
+                zoom = selectedZoom,
+                headingDeg = 0f,
+                trackUp = false,
+                theme = selectedTheme,
+                speedKmh = 0,
+                futureRoute = MapSyncService.futureRoute,
+                destination = MapSyncService.destination,
+                navActive = navFresh,
+                turnCode = if (navFresh) nav.turnCode else 0,
+                distTurnM = if (navFresh) nav.distTurnM else 0,
+                streetName = if (navFresh) nav.street else if (hasManualRoute) MapSyncService.destinationLabel else "",
+                overSpeed = false,
+                view25D = MapSyncService.view25DEnabled
             )
-            withContext(Dispatchers.Main) { if (!MapSyncService.isRunning) ivPreview.setImageBitmap(bmp) }
+            if (!MapSyncService.isRunning) {
+                pushBitmapAsync(bmp, "window.setMapPreview")
+            }
         }
     }
 
     private fun sendTestFrameToWatch() {
         saveSettings()
-        val mac = etMac.text.toString().trim().ifBlank { DEFAULT_MAC }
-        btnTestWatch.isEnabled = false; btnTestWatch.text = "..."
+        showWebToast("Enviando teste...")
         ioScope.launch {
             val msg = try {
                 val bmp = previewRenderer.render(
                     lat = MapSyncService.lastLat, lon = MapSyncService.lastLon, zoom = selectedZoom,
                     headingDeg = 25f, trackUp = true, theme = selectedTheme, speedKmh = 42,
                     futureRoute = MapSyncService.futureRoute, destination = MapSyncService.destination,
-                    navActive = true, turnCode = 3, distTurnM = 70, overSpeed = selectedSpeedLimit in 1..41
+                    navActive = true, turnCode = 3, distTurnM = 320, streetName = MapSyncService.destinationLabel.ifBlank { "Av. Rio Branco" }, overSpeed = selectedSpeedLimit in 1..41,
+                    view25D = MapSyncService.view25DEnabled
                 )
                 val meta = F3mEncoder.NavMeta(
                     seq = (System.currentTimeMillis() / 1000L).toInt(), navActive = true, gpsFix = true, buzz = true,
                     turnCode = 3, zoom = selectedZoom, heading = 25, speedKmh = 42, etaMin = 8, distTurnM = 70, distTotalM = 2400,
-                    turnText = "Teste: Vire a direita", sunTheme = selectedTheme == OsmTileRenderer.MapTheme.SUN, keepOn = MapSyncService.autoKeepOn
+                    turnText = "Teste: Vire à direita", sunTheme = selectedTheme == OsmTileRenderer.MapTheme.SUN, keepOn = MapSyncService.autoKeepOn
                 )
                 val bytes = F3mEncoder.encode(bmp, meta)
                 val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
                 val client = Fit3RfcommClient(bt)
-                try { client.sendFile(mac, bytes) } finally { client.close() }
-                withContext(Dispatchers.Main) { ivPreview.setImageBitmap(bmp) }
+                try { client.sendFile(currentMac, bytes) } finally { client.close() }
+                pushBitmapAsync(bmp, "window.setMapPreview")
                 "Teste enviado para o Fit3!"
-            } catch (e: Throwable) { "Erro teste BT: ${e.message}" }
-            withContext(Dispatchers.Main) { btnTestWatch.isEnabled = true; btnTestWatch.text = "Testar"; tvNavBanner.text = msg }
+            } catch (e: Throwable) {
+                "Erro teste BT: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                customNavBanner = msg
+                pushStateToWeb()
+                showWebToast(msg)
+            }
         }
     }
 
     private fun toggleSync() {
         if (MapSyncService.isRunning) {
             stopService(Intent(this, MapSyncService::class.java))
+            showWebToast("Mapa parado")
         } else {
             saveSettings()
-            val mac = etMac.text.toString().trim().ifBlank { DEFAULT_MAC }
             startForegroundService(Intent(this, MapSyncService::class.java).apply {
-                putExtra(MapSyncService.EXTRA_MAC, mac)
+                putExtra(MapSyncService.EXTRA_MAC, currentMac)
                 putExtra(MapSyncService.EXTRA_ZOOM, selectedZoom)
                 putExtra(MapSyncService.EXTRA_INTERVAL_SEC, selectedInterval)
                 putExtra(MapSyncService.EXTRA_AUTO_STARTED, false)
             })
+            showWebToast("Mapa iniciado")
         }
-        refreshUiState()
+        pushStateToWeb()
     }
 
     private fun saveSettings() {
@@ -921,72 +778,19 @@ class MainActivity : AppCompatActivity() {
         MapSyncService.currentTheme = selectedTheme
         MapSyncService.speedLimitKmh = selectedSpeedLimit
         getSharedPreferences("fit3_map", MODE_PRIVATE).edit()
-            .putString("mac", etMac.text.toString().trim().ifBlank { DEFAULT_MAC })
+            .putString("mac", currentMac)
             .putInt("zoom", selectedZoom)
             .putInt("interval", selectedInterval)
             .putString("theme", selectedTheme.id)
-            .putBoolean("auto_zoom", swAutoZoom.isChecked)
-            .putBoolean("smart_skip", swSmartSkip.isChecked)
-            .putBoolean("turns_only_eco", swTurnsOnly.isChecked)
-            .putBoolean("auto_keep_on", swAutoKeepOn.isChecked)
+            .putBoolean("auto_zoom", MapSyncService.autoZoomEnabled)
+            .putBoolean("view_25d", MapSyncService.view25DEnabled)
+            .putString("mapbox_token", MapSyncService.mapboxToken)
+            .putBoolean("smart_skip", MapSyncService.smartSkipEnabled)
+            .putBoolean("turns_only_eco", MapSyncService.turnsOnlyEco)
+            .putBoolean("auto_keep_on", MapSyncService.autoKeepOn)
             .putInt("speed_limit", selectedSpeedLimit)
-            .putBoolean("auto_start_maps", swAutoMaps.isChecked)
+            .putBoolean("auto_start_maps", autoStartMaps)
             .apply()
-    }
-
-    private fun updateControlsUi() {
-        val label = when (selectedZoom) { 14 -> "Cidade"; 15 -> "Bairro"; 16 -> "Avenidas"; 17 -> "Ruas"; 18 -> "Perto"; else -> "Ultra perto" }
-        tvZoomValue.text = "Zoom manual: $selectedZoom · $label"
-        val on = accentBlue; val off = Color.parseColor("#243041")
-        btnThemeDark.setBackgroundColor(if (selectedTheme == OsmTileRenderer.MapTheme.DARK) on else off)
-        btnThemeSun.setBackgroundColor(if (selectedTheme == OsmTileRenderer.MapTheme.SUN) on else off)
-        btnThemeMin.setBackgroundColor(if (selectedTheme == OsmTileRenderer.MapTheme.MINIMAL) on else off)
-        btnSpeed1.setBackgroundColor(if (selectedInterval == 1) on else off)
-        btnSpeed2.setBackgroundColor(if (selectedInterval == 2) on else off)
-        btnSpeed5.setBackgroundColor(if (selectedInterval == 5) on else off)
-        btnLim0.setBackgroundColor(if (selectedSpeedLimit == 0) on else off)
-        btnLim60.setBackgroundColor(if (selectedSpeedLimit == 60) on else off)
-        btnLim80.setBackgroundColor(if (selectedSpeedLimit == 80) on else off)
-        btnLim100.setBackgroundColor(if (selectedSpeedLimit == 100) on else off)
-    }
-
-    private fun refreshUiState() {
-        val running = MapSyncService.isRunning
-        val status = MapSyncService.lastStatus
-        if (running) {
-            val isErr = status.startsWith("Erro")
-            tvStatusBadge.text = if (isErr) "Reconectando..." else "Ao vivo"
-            tvStatusBadge.background = pillBg(if (isErr) Color.parseColor("#C94A38") else Color.parseColor("#1D8F52"), dp(20).toFloat())
-            btnToggle.text = "Parar Mapa"; btnToggle.setBackgroundColor(Color.parseColor("#D94545"))
-        } else {
-            tvStatusBadge.text = "Parado"; tvStatusBadge.background = pillBg(Color.parseColor("#2A3546"), dp(20).toFloat())
-            btnToggle.text = "Iniciar Mapa"; btnToggle.setBackgroundColor(accentBlue)
-        }
-        val nav = NavNotificationListener.current
-        if (nav.active) {
-            val dist = if (nav.distTurnM >= 1000) String.format("%.1f km", nav.distTurnM / 1000f) else "${nav.distTurnM} m"
-            val eta = if (nav.etaMin > 0) " · ${nav.etaMin} min" else ""
-            tvNavBanner.text = "$dist · ${nav.street}$eta"
-        } else if (running) {
-            tvNavBanner.text = status
-        }
-        MapSyncService.lastPreview?.let { if (running) ivPreview.setImageBitmap(it) }
-
-        val notifOk = isNotificationListenerEnabled()
-        btnNotifPerm.text = if (notifOk) "Leitura Google Maps / Waze: ATIVA" else "Ativar Leitura Google Maps / Waze"
-        btnNotifPerm.setBackgroundColor(if (notifOk) Color.parseColor("#1B5E3C") else Color.parseColor("#B56A14"))
-        btnNotifPerm.setTextColor(if (notifOk) Color.parseColor("#D9FFE8") else Color.WHITE)
-
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        val batOk = pm.isIgnoringBatteryOptimizations(packageName)
-        btnBatteryPerm.text = if (batOk) "Modo Automatico em 2o Plano: ATIVO" else "Liberar 2o Plano Automatico"
-        btnBatteryPerm.setBackgroundColor(if (batOk) Color.parseColor("#1B5E3C") else Color.parseColor("#B56A14"))
-        btnBatteryPerm.setTextColor(if (batOk) Color.parseColor("#D9FFE8") else Color.WHITE)
-
-        val bgLocOk = isBackgroundLocationGranted()
-        btnBgLocPerm.text = if (bgLocOk) "GPS com Tela Bloqueada: ATIVO" else "Ativar GPS com Tela Bloqueada (O tempo todo)"
-        btnBgLocPerm.setBackgroundColor(if (bgLocOk) Color.parseColor("#1B5E3C") else Color.parseColor("#B56A14"))
-        btnBgLocPerm.setTextColor(if (bgLocOk) Color.parseColor("#D9FFE8") else Color.WHITE)
     }
 
     private fun isBackgroundLocationGranted(): Boolean {
@@ -994,24 +798,15 @@ class MainActivity : AppCompatActivity() {
         if (!fineOk) return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
+        } else true
     }
 
     private fun requestBackgroundLocationPermission() {
         val fineOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fineOk) {
-            requestRuntimePermissions()
-            return
-        }
+        if (!fineOk) { requestRuntimePermissions(); return }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11+ requires granting "Allow all the time" from App Info > Permissions > Location
-            try {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 2)
-            } catch (_: Exception) {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:$packageName") })
-            }
+            try { ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 2) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.parse("package:$packageName") }) }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 2)
         }
@@ -1022,35 +817,6 @@ class MainActivity : AppCompatActivity() {
         val expected = ComponentName(this, NavNotificationListener::class.java).flattenToString()
         return flat.contains(expected) || flat.contains(packageName)
     }
-
-    private fun makeCard(): MaterialCardView = MaterialCardView(this).apply {
-        setCardBackgroundColor(cardBg); strokeColor = cardStroke; strokeWidth = dp(1); radius = dp(18).toFloat(); cardElevation = 0f
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-    }
-
-    private fun sectionLabel(title: String): TextView = TextView(this).apply {
-        text = title; textSize = 11f; letterSpacing = 0.08f; setTypeface(null, Typeface.BOLD); setTextColor(textMuted)
-    }
-
-    private fun makeSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit): SwitchMaterial = SwitchMaterial(this).apply {
-        text = label; textSize = 13f; setTextColor(textPrimary); isChecked = checked; setPadding(0, dp(4), 0, dp(4))
-        setOnCheckedChangeListener { _, c -> onChange(c) }
-    }
-
-    private fun inputField(hintTxt: String): EditText = EditText(this).apply {
-        hint = hintTxt; setTextColor(textPrimary); setHintTextColor(textMuted); textSize = 14f
-        setPadding(dp(12), dp(10), dp(12), dp(10)); background = pillBg(Color.parseColor("#0D1117"), dp(10).toFloat())
-    }
-
-    private fun chipBtn(label: String, onClick: () -> Unit): MaterialButton = MaterialButton(this).apply {
-        text = label; textSize = 12f; setTextColor(Color.WHITE); cornerRadius = dp(12); insetTop = 0; insetBottom = 0
-        setPadding(dp(4), 0, dp(4), 0); layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
-        setOnClickListener { onClick() }
-    }
-
-    private fun pillBg(color: Int, radiusPx: Float): GradientDrawable = GradientDrawable().apply { setColor(color); cornerRadius = radiusPx }
-    private fun spaceX(widthPx: Int): View = View(this).apply { layoutParams = LinearLayout.LayoutParams(widthPx, 1) }
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun requestRuntimePermissions() {
         val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)

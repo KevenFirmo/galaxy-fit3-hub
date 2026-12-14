@@ -55,6 +55,8 @@ class MapSyncService : Service() {
         @Volatile var currentZoom: Int = 17
         @Volatile var currentTheme: OsmTileRenderer.MapTheme = OsmTileRenderer.MapTheme.DARK
         @Volatile var autoZoomEnabled: Boolean = true
+        @Volatile var view25DEnabled: Boolean = true
+        @Volatile var mapboxToken: String = ""
         @Volatile var smartSkipEnabled: Boolean = true
         @Volatile var turnsOnlyEco: Boolean = false
         @Volatile var autoKeepOn: Boolean = true
@@ -67,8 +69,32 @@ class MapSyncService : Service() {
         @Volatile var lastLat: Double = -23.561414; private set
         @Volatile var lastLon: Double = -46.655881; private set
 
+        @Volatile private var pendingForceSend: Boolean = false
+        @Volatile private var pendingStopAfterNormalFrame: Boolean = false
+
         private val manualWake = Channel<Unit>(Channel.CONFLATED)
-        fun triggerImmediateUpdate() { manualWake.trySend(Unit) }
+
+        fun triggerImmediateUpdate() {
+            pendingForceSend = true
+            manualWake.trySend(Unit)
+        }
+
+        fun clearRouteState() {
+            futureRoute = emptyList()
+            destination = null
+            destinationLabel = ""
+            pendingForceSend = true
+        }
+
+        fun finishRouteAndStop() {
+            pendingStopAfterNormalFrame = true
+            pendingForceSend = true
+            manualWake.trySend(Unit)
+        }
+
+        fun cancelPendingStop() {
+            pendingStopAfterNormalFrame = false
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -85,6 +111,7 @@ class MapSyncService : Service() {
     private var seqCounter = 1
     private var lastTurnText = ""
     private var lastAutoRoutedStreet = ""
+    private var hadActiveNav = false
     private var buzzed200 = false
     private var buzzed80 = false
     private var lastSpeedBuzzMs = 0L
@@ -98,6 +125,9 @@ class MapSyncService : Service() {
     private var lastSentStreet = ""
     private var lastSentZoom = -1
     private var lastSentTheme: OsmTileRenderer.MapTheme? = null
+    private var lastSentNavActive = false
+    private var lastSentRouteSig = 0
+    private var lastSentView25D = false
     private var forceNextSend = true
 
     private val locListener = LocationListener { loc ->
@@ -169,13 +199,19 @@ class MapSyncService : Service() {
         currentZoom = (intent?.getIntExtra(EXTRA_ZOOM, prefs.getInt("zoom", 17)) ?: 17).coerceIn(14, 19)
         currentTheme = OsmTileRenderer.MapTheme.fromId(prefs.getString("theme", "dark"))
         autoZoomEnabled = prefs.getBoolean("auto_zoom", true)
+        view25DEnabled = prefs.getBoolean("view_25d", true)
+        mapboxToken = prefs.getString("mapbox_token", "").orEmpty().trim()
         smartSkipEnabled = prefs.getBoolean("smart_skip", true)
         turnsOnlyEco = prefs.getBoolean("turns_only_eco", false)
         autoKeepOn = prefs.getBoolean("auto_keep_on", true)
         speedLimitKmh = prefs.getInt("speed_limit", 0)
 
-        val intervalMs = ((intent?.getIntExtra(EXTRA_INTERVAL_SEC, prefs.getInt("interval", 2)) ?: 2).coerceIn(1, 30)) * 1000L
+        val rawInterval = intent?.getIntExtra(EXTRA_INTERVAL_SEC, prefs.getInt("interval", 0)) ?: 0
+        val intervalMs = if (rawInterval <= 0) 300L else (rawInterval.coerceIn(1, 30) * 1000L)
         wasAutoStarted = intent?.getBooleanExtra(EXTRA_AUTO_STARTED, false) ?: false
+        pendingStopAfterNormalFrame = false
+        pendingForceSend = false
+        hadActiveNav = false
         forceNextSend = true
 
         createNotificationChannel()
@@ -236,7 +272,7 @@ class MapSyncService : Service() {
             }
             lastLocation?.let { lastLat = it.latitude; lastLon = it.longitude }
 
-            val gpsMinMs = if (intervalMs >= 5000L) 1500L else 400L
+            val gpsMinMs = if (intervalMs <= 500L) 250L else if (intervalMs >= 3000L) 1500L else 400L
             val looper = Looper.getMainLooper()
             if (LocationManager.GPS_PROVIDER in providers) {
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsMinMs, 0.5f, locListener, looper)
@@ -274,12 +310,17 @@ class MapSyncService : Service() {
         syncJob = scope.launch {
             while (isActive) {
                 if (!btAdapter.isEnabled) {
+                    if (pendingStopAfterNormalFrame) {
+                        pendingStopAfterNormalFrame = false
+                        stopSelf()
+                        break
+                    }
                     lastStatus = "Aguardando Bluetooth ligado..."
                     kotlinx.coroutines.delay(2000L)
                     continue
                 }
 
-                val minFrameGapMs = if (intervalMs <= 1000L) 220L else 350L
+                val minFrameGapMs = if (intervalMs <= 500L) 40L else if (intervalMs <= 1000L) 200L else 350L
                 val sinceLast = System.currentTimeMillis() - lastSendMs
                 if (sinceLast < minFrameGapMs) {
                     kotlinx.coroutines.delay(minFrameGapMs - sinceLast)
@@ -310,6 +351,30 @@ class MapSyncService : Service() {
                     val navFresh = nav.active && (System.currentTimeMillis() - nav.updatedAtMs < 120_000L)
                     val overSpeed = speedLimitKmh > 0 && speedKmh > speedLimitKmh
 
+                    if (pendingForceSend) {
+                        pendingForceSend = false
+                        forceNextSend = true
+                    }
+
+                    if (navFresh) {
+                        hadActiveNav = true
+                    } else if (hadActiveNav) {
+                        hadActiveNav = false
+                        lastTurnText = ""
+                        lastAutoRoutedStreet = ""
+                        buzzed200 = false
+                        buzzed80 = false
+                        if (destination == null) {
+                            futureRoute = emptyList()
+                        }
+                        forceNextSend = true
+                    }
+
+                    val routePoints = futureRoute
+                    val destPoint = destination
+                    val destLbl = destinationLabel
+                    val routeSig = routePoints.size * 31 + (destPoint?.hashCode() ?: 0) * 17 + destLbl.hashCode()
+
                     // Eco Mode (Turns-Only): skip highway straightaways until <= 300m from turn
                     if (turnsOnlyEco && navFresh && !forceNextSend && nav.distTurnM > 300 && !overSpeed &&
                         nav.street == lastSentStreet && (System.currentTimeMillis() - lastSendMs) < 15_000L
@@ -323,9 +388,10 @@ class MapSyncService : Service() {
                     if (smartSkipEnabled && !forceNextSend && !overSpeed) {
                         val movedDeg = abs(lat - lastSentLat) + abs(lon - lastSentLon)
                         val headDiff = abs(heading - lastSentHeading)
-                        val navSame = (!navFresh && lastSentStreet.isEmpty()) ||
-                            (navFresh && nav.street == lastSentStreet && abs(nav.distTurnM - lastSentDist) < 15)
-                        val visualSame = (z == lastSentZoom && theme == lastSentTheme)
+                        val navSame = (navFresh == lastSentNavActive) &&
+                            (!navFresh || (nav.street == lastSentStreet && abs(nav.distTurnM - lastSentDist) < 15))
+                        val visualSame = (z == lastSentZoom && theme == lastSentTheme &&
+                            routeSig == lastSentRouteSig && view25DEnabled == lastSentView25D)
                         if (movedDeg < 0.000012 && headDiff < 4f && navSame && visualSame &&
                             (System.currentTimeMillis() - lastSendMs) < 20_000L
                         ) {
@@ -347,8 +413,9 @@ class MapSyncService : Service() {
                                 val st = nav.street
                                 scope.launch {
                                     val r = OsrmRouter.routeToNearbyStreet(lat, lon, st)
-                                    if (r != null && destination == null) {
+                                    if (r != null && destination == null && NavNotificationListener.current.active) {
                                         futureRoute = r.points
+                                        triggerImmediateUpdate()
                                     }
                                 }
                             }
@@ -377,13 +444,15 @@ class MapSyncService : Service() {
                         theme = theme,
                         speedKmh = speedKmh,
                         trail = trailCopy,
-                        futureRoute = futureRoute,
-                        destination = destination,
+                        futureRoute = routePoints,
+                        destination = destPoint,
                         navActive = navFresh,
                         turnCode = if (navFresh) nav.turnCode else 0,
                         distTurnM = if (navFresh) nav.distTurnM else 0,
+                        streetName = if (navFresh) nav.street else destLbl,
                         overSpeed = overSpeed,
-                        nonBlocking = true
+                        nonBlocking = true,
+                        view25D = view25DEnabled
                     )
                     lastPreview = bmp
 
@@ -399,7 +468,7 @@ class MapSyncService : Service() {
                         etaMin = if (navFresh) nav.etaMin else 0,
                         distTurnM = if (navFresh) nav.distTurnM else 0,
                         distTotalM = if (navFresh) nav.distTotalM else 0,
-                        turnText = if (navFresh) nav.street else destinationLabel.ifBlank { String.format("%.4f, %.4f", lat, lon) },
+                        turnText = if (navFresh) nav.street else destLbl.ifBlank { String.format("%.4f, %.4f", lat, lon) },
                         infoText = if (gpsFix) "GPS OK" else "Sem GPS",
                         sunTheme = theme == OsmTileRenderer.MapTheme.SUN,
                         keepOn = autoKeepOn && navFresh
@@ -416,6 +485,9 @@ class MapSyncService : Service() {
                         lastSentStreet = if (navFresh) nav.street else ""
                         lastSentZoom = z
                         lastSentTheme = theme
+                        lastSentNavActive = navFresh
+                        lastSentRouteSig = routeSig
+                        lastSentView25D = view25DEnabled
                         forceNextSend = false
 
                         val navTag = if (navFresh) " | ${nav.distTurnM}m ${nav.street}" else ""
@@ -423,9 +495,20 @@ class MapSyncService : Service() {
                     } else {
                         lastStatus = "Frame #${meta.seq} gerado"
                     }
+
+                    if (pendingStopAfterNormalFrame && !navFresh) {
+                        pendingStopAfterNormalFrame = false
+                        stopSelf()
+                        break
+                    }
                 } catch (e: Exception) {
                     lastSendMs = System.currentTimeMillis()
                     lastStatus = "Erro BT: ${e.message}"
+                    if (pendingStopAfterNormalFrame) {
+                        pendingStopAfterNormalFrame = false
+                        stopSelf()
+                        break
+                    }
                     kotlinx.coroutines.delay(1500L)
                 }
 
@@ -441,6 +524,8 @@ class MapSyncService : Service() {
     override fun onDestroy() {
         isRunning = false
         wasAutoStarted = false
+        pendingStopAfterNormalFrame = false
+        pendingForceSend = false
         lastStatus = "Parado"
         NavNotificationListener.onNavChanged = null
         locationManager?.removeUpdates(locListener)

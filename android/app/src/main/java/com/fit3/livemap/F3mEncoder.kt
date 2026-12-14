@@ -14,12 +14,12 @@ import java.util.zip.CRC32
  */
 object F3mEncoder {
     const val MAP_W = 256
-    const val MAP_H = 296
+    const val MAP_H = 402
     const val HEADER_SIZE = 128
     const val PALETTE_SIZE = 64
-    const val PIXEL_SIZE = (MAP_W * MAP_H) / 2       // 37,888 bytes
-    const val IMG_SIZE = PALETTE_SIZE + PIXEL_SIZE   // 37,952 bytes
-    const val TOTAL_SIZE = HEADER_SIZE + IMG_SIZE    // 38,080 bytes
+    const val PIXEL_SIZE = (MAP_W * MAP_H) / 2       // 51,456 bytes
+    const val IMG_SIZE = PALETTE_SIZE + PIXEL_SIZE   // 51,520 bytes
+    const val TOTAL_SIZE = HEADER_SIZE + IMG_SIZE    // 51,648 bytes
 
     const val MAGIC = 0x314D3346                     // "F3M1"
     const val VERSION: Short = 1
@@ -30,22 +30,22 @@ object F3mEncoder {
     const val FLAG_KEEP_ON = 1 shl 3
 
     val PALETTE_DARK = intArrayOf(
-        Color.rgb(18, 22, 28),     // 0: dark land
-        Color.rgb(34, 42, 54),     // 1: buildings
-        Color.rgb(24, 62, 44),     // 2: parks
-        Color.rgb(18, 56, 94),     // 3: water
-        Color.rgb(64, 74, 90),     // 4: minor roads
-        Color.rgb(104, 116, 134),  // 5: secondary roads
-        Color.rgb(164, 174, 190),  // 6: primary roads
-        Color.rgb(235, 185, 65),   // 7: highways
-        Color.rgb(45, 130, 255),   // 8: route polyline
-        Color.rgb(105, 190, 255),  // 9: route glow
-        Color.rgb(0, 224, 130),    // 10: user heading arrow
-        Color.rgb(255, 72, 72),    // 11: destination pin / North N
-        Color.rgb(255, 255, 255),  // 12: white highlights
-        Color.rgb(200, 210, 222),  // 13: light gray
-        Color.rgb(125, 92, 48),    // 14: footpaths
-        Color.rgb(255, 148, 40)    // 15: alert / amber
+        Color.rgb(0, 0, 0),        // 0: pure AMOLED black
+        Color.rgb(28, 28, 30),     // 1: Apple dark card (#1C1C1E)
+        Color.rgb(38, 38, 42),     // 2: minor roads / blocks (#26262A)
+        Color.rgb(58, 58, 63),     // 3: secondary roads (#3A3A3F)
+        Color.rgb(92, 94, 102),    // 4: primary roads
+        Color.rgb(152, 152, 159),  // 5: muted labels (#98989F)
+        Color.rgb(202, 208, 218),  // 6: bright major roads
+        Color.rgb(255, 255, 255),  // 7: crisp white text & arrows
+        Color.rgb(50, 210, 255),   // 8: bright cyan route (#32D2FF)
+        Color.rgb(10, 132, 255),   // 9: Apple blue maneuver circle (#0A84FF)
+        Color.rgb(48, 209, 88),    // 10: Apple green position arrow (#30D158)
+        Color.rgb(22, 90, 43),     // 11: green halo / parks
+        Color.rgb(255, 69, 58),    // 12: Apple red north dot / overspeed (#FF453A)
+        Color.rgb(22, 54, 92),     // 13: water
+        Color.rgb(245, 185, 50),   // 14: highways / amber
+        Color.rgb(18, 22, 28)      // 15: subtle dark land
     )
 
     val PALETTE_SUN = intArrayOf(
@@ -53,16 +53,16 @@ object F3mEncoder {
         Color.rgb(218, 220, 224),  // 1: buildings
         Color.rgb(178, 226, 184),  // 2: parks
         Color.rgb(142, 198, 245),  // 3: water
-        Color.rgb(130, 138, 150),  // 4: minor roads
+        Color.rgb(152, 152, 159),  // 4: muted labels (#98989F)
         Color.rgb(74, 82, 94),     // 5: secondary roads
-        Color.rgb(32, 38, 48),     // 6: primary roads (high contrast!)
+        Color.rgb(28, 28, 30),     // 6: Apple dark HUD cards (#1C1C1E)
         Color.rgb(220, 128, 0),    // 7: highways
-        Color.rgb(20, 96, 240),    // 8: route polyline
-        Color.rgb(90, 165, 255),   // 9: route glow
-        Color.rgb(0, 185, 95),     // 10: user heading arrow
-        Color.rgb(225, 40, 40),    // 11: destination pin / North N
-        Color.rgb(255, 255, 255),  // 12: white
-        Color.rgb(18, 22, 28),     // 13: dark ink / labels
+        Color.rgb(50, 210, 255),   // 8: bright cyan route (#32D2FF)
+        Color.rgb(10, 132, 255),   // 9: Apple blue maneuver circle (#0A84FF)
+        Color.rgb(48, 209, 88),    // 10: Apple green position arrow (#30D158)
+        Color.rgb(255, 69, 58),    // 11: Apple red north dot / overspeed (#FF453A)
+        Color.rgb(255, 255, 255),  // 12: crisp white
+        Color.rgb(0, 0, 0),        // 13: pure black casing / ink
         Color.rgb(160, 120, 65),   // 14: footpaths
         Color.rgb(255, 195, 0)     // 15: yellow highlight
     )

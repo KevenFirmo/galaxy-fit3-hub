@@ -29,8 +29,8 @@
 #define F3M_MAGIC     0x314d3346u                         /* "F3M1" */
 #define F3M_VER       1u
 #define MAP_W         256u
-#define MAP_H         296u
-#define MAP_IMG_SIZE  (64u + (MAP_W * MAP_H) / 2u)        /* 37,952 bytes */
+#define MAP_H         402u
+#define MAP_IMG_SIZE  (64u + (MAP_W * MAP_H) / 2u)        /* 51,520 bytes (100% full-screen 256x402!) */
 #define MAP_TXT_MAX   44
 
 #define F3M_FLAG_NAV     (1u << 0)
@@ -78,7 +78,7 @@ typedef struct {
     u8  force_reload;
     u8  cur_turn;
     u8  eco_poll;
-    u8  pad;
+    u8  hide_bar;
     Icon dsc[2];
 
     u32 last_seq;
@@ -272,24 +272,26 @@ static void apply_frame(MapState *s, const F3mHeader *h) {
         set_txt_n(s->l_street, s->c_street, MAP_TXT_MAX, gps ? "GPS" : "--");
     }
 
-    set_bg_color(s->gps_dot, gps ? C_GPS_OK : C_GPS_WAIT);
-    if (nav && (h->eta_min || h->dist_total_m)) {
-        char *p = b;
-        if (h->eta_min >= 60u) {
-            p = putn(p, h->eta_min / 60u, 1);
-            p = put(p, "h");
-            p = putn(p, h->eta_min % 60u, 2);
+    if (s->gps_dot) set_bg_color(s->gps_dot, gps ? C_GPS_OK : C_GPS_WAIT);
+    if (s->l_status) {
+        if (nav && (h->eta_min || h->dist_total_m)) {
+            char *p = b;
+            if (h->eta_min >= 60u) {
+                p = putn(p, h->eta_min / 60u, 1);
+                p = put(p, "h");
+                p = putn(p, h->eta_min % 60u, 2);
+            } else {
+                p = putn(p, h->eta_min, 1);
+                p = put(p, "m");
+            }
+            p = put(p, " ");
+            fmt_dist_short(p, h->dist_total_m);
+            set_txt_n(s->l_status, s->c_status, TXT_MAX, b);
+        } else if (nav) {
+            set_txt_n(s->l_status, s->c_status, TXT_MAX, "Em rota");
         } else {
-            p = putn(p, h->eta_min, 1);
-            p = put(p, "m");
+            set_txt_n(s->l_status, s->c_status, TXT_MAX, gps ? "GPS OK" : "Sem GPS");
         }
-        p = put(p, " ");
-        fmt_dist_short(p, h->dist_total_m);
-        set_txt_n(s->l_status, s->c_status, TXT_MAX, b);
-    } else if (nav) {
-        set_txt_n(s->l_status, s->c_status, TXT_MAX, "Em rota");
-    } else {
-        set_txt_n(s->l_status, s->c_status, TXT_MAX, gps ? "GPS OK" : "Sem GPS");
     }
 
     if ((h->flags & F3M_FLAG_BUZZ) && h->seq != s->last_buzz_seq) {
@@ -331,33 +333,35 @@ static void poll_map_file(MapState *s) {
     s->last_rx_tick = lv_tick_get();
     if (s->eco_poll && s->timer) {
         s->eco_poll = 0;
-        lv_timer_set_period(s->timer, 150);
+        lv_timer_set_period(s->timer, 80);
     }
     apply_frame(s, &h);
 }
 
 static void update_controls(MapState *s) {
-    set_bg_color(s->b_keep, s->keep_on ? C_ON_GREEN : C_BTN_OFF);
-    set_bg_color(s->keep_core, s->keep_on ? C_SERVE : C_MUTED);
+    if (s->gps_dot) set_bg_color(s->gps_dot, s->keep_on ? C_ON_GREEN : C_GPS_WAIT);
 }
 
 static void map_click(lv_event_t *e) {
     MapState *s = (MapState *)lv_event_get_user_data(e);
     lv_obj_t *t = lv_event_get_target(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;
-
-    if (t == s->b_keep) {
+    if (t == s->map_wrap || t == s->map_img) {
+        /* Tap map: toggle Keep-Screen-On directly (with subtle haptic click) */
         s->manual_keep = 1;
         s->keep_on ^= 1;
         wm_set_screen_off_disabled(s->keep_on);
         motor_once(1, 1);
         update_controls(s);
-    } else if (t == s->b_sync || t == s->status_box) {
-        s->force_reload = 1;
-        motor_once(1, 1);
-        poll_map_file(s);
-        update_controls(s);
+        return;
     }
+    s->manual_keep = 1;
+    s->keep_on ^= 1;
+    wm_set_screen_off_disabled(s->keep_on);
+    s->force_reload = 1;
+    motor_once(1, 1);
+    poll_map_file(s);
+    update_controls(s);
 }
 
 static void map_tick(lv_timer_t *t) {
@@ -387,63 +391,49 @@ static void *map_create(lv_obj_t *root) {
     mkdir_p(MAP_DIR);
     s->cur_turn = 0xff;
 
-    /* 1. Compact Top Bar with Dynamic Color & Progress Strip (y 0..58) */
-    s->banner = mk_box(root, 1, 1, 254, 57, 16, C_CARD);
-    s->turn_box = mk_box(s->banner, 4, 4, 46, 46, 12, C_BADGE_BG);
+    /* 1. 100% Edge-to-Edge Full-Screen Map Viewport (y 0..402, 256 x 402!) */
+    s->map_wrap = mk_box(root, 0, 0, MAP_W, MAP_H, 0, C_BLACK);
+    lv_obj_add_flag(s->map_wrap, FL_CLICKABLE);
+    lv_obj_add_event_cb(s->map_wrap, map_click, 0, s);
+    s->map_img = lv_img_create(s->map_wrap);
+    lv_obj_set_pos(s->map_img, 0, 0);
+    lv_obj_add_flag(s->map_img, FL_HIDDEN);
+
+    s->wait_card = mk_box(s->map_wrap, 68, 145, 120, 112, 24, C_CARD);
+    mk_box(s->wait_card, 40, 18, 40, 40, 20, C_BTN);
+    mk_box(s->wait_card, 52, 30, 16, 16, 8, C_WHITE);
+    mk_text(s->wait_card, 0, 72, 120, FT_TINY, C_MUTED, ALIGN_CENTER, "BT...");
+
+    /* 2. Floating Compact Top Bar hidden by default (256x402 Apple HUD is rendered in the map frame) */
+    s->banner = mk_box(root, 4, 4, 248, 52, 18, C_CARD);
+    lv_obj_add_flag(s->banner, FL_CLICKABLE);
+    lv_obj_add_event_cb(s->banner, map_click, 0, s);
+    s->hide_bar = 1;
+    lv_obj_add_flag(s->banner, FL_HIDDEN);
+    s->turn_box = mk_box(s->banner, 4, 3, 44, 44, 12, C_BADGE_BG);
     for (int i = 0; i < 5; i++) {
         s->turn_g[i] = mk_box(s->turn_box, 0, 0, 4, 4, 2, C_WHITE);
         lv_obj_add_flag(s->turn_g[i], FL_HIDDEN);
     }
     draw_turn_icon(s, 0);
 
-    s->l_dist = mk_text(s->banner, 56, 2, 192, FT_BTN, C_WHITE, ALIGN_LEFT, "--");
+    s->l_dist = mk_text(s->banner, 54, 1, 174, FT_BTN, C_WHITE, ALIGN_LEFT, "--");
     lv_label_set_long_mode(s->l_dist, LV_LABEL_LONG_CLIP);
 
-    s->l_street = mk_text(s->banner, 56, 30, 192, FT_TINY, C_MUTED, ALIGN_LEFT, "BT");
+    s->l_street = mk_text(s->banner, 54, 27, 180, FT_TINY, C_MUTED, ALIGN_LEFT, "BT");
     lv_label_set_long_mode(s->l_street, LV_LABEL_LONG_DOT);
 
-    s->prog_bg = mk_box(s->banner, 4, 52, 246, 3, 2, C_PROG_BG);
+    /* Subtle 8x8 dot in top-right of floating bar for GPS/Keep-On status */
+    s->gps_dot = mk_box(s->banner, 234, 8, 8, 8, 4, C_GPS_WAIT);
+
+    s->prog_bg = mk_box(s->banner, 6, 48, 236, 3, 2, C_PROG_BG);
     s->prog_fill = mk_box(s->prog_bg, 0, 0, 12, 3, 2, C_PROG_FILL);
     lv_obj_add_flag(s->prog_bg, FL_HIDDEN);
-
-    /* 2. Large Map Viewport (y 59..355, 256 x 296) */
-    s->map_wrap = mk_box(root, 0, 59, MAP_W, MAP_H, 0, C_BLACK);
-    s->map_img = lv_img_create(s->map_wrap);
-    lv_obj_set_pos(s->map_img, 0, 0);
-    lv_obj_add_flag(s->map_img, FL_HIDDEN);
-
-    s->wait_card = mk_box(s->map_wrap, 68, 92, 120, 112, 24, C_CARD);
-    mk_box(s->wait_card, 40, 18, 40, 40, 20, C_BTN);
-    mk_box(s->wait_card, 52, 30, 16, 16, 8, C_WHITE);
-    mk_text(s->wait_card, 0, 72, 120, FT_TINY, C_MUTED, ALIGN_CENTER, "BT...");
-
-    /* 3. Minimal Floating Icon Dock (y 358..400) */
-    s->status_box = mk_box(root, 4, 359, 134, 39, 20, C_CARD);
-    lv_obj_add_flag(s->status_box, FL_CLICKABLE);
-    lv_obj_add_event_cb(s->status_box, map_click, 0, s);
-    s->gps_dot = mk_box(s->status_box, 12, 14, 11, 11, 6, C_GPS_WAIT);
-    s->l_status = mk_text(s->status_box, 28, 9, 100, FT_TINY, C_WHITE, ALIGN_LEFT, "--");
-    lv_label_set_long_mode(s->l_status, LV_LABEL_LONG_CLIP);
-
-    /* Circular Screen-On Sun Button */
-    s->b_keep = mk_box(root, 146, 359, 48, 39, 20, C_BTN_OFF);
-    lv_obj_add_flag(s->b_keep, FL_CLICKABLE);
-    lv_obj_add_event_cb(s->b_keep, map_click, 0, s);
-    lv_obj_t *kr = mk_box(s->b_keep, 14, 9, 20, 20, 10, C_WHITE);
-    s->keep_core = mk_box(kr, 4, 4, 12, 12, 6, C_MUTED);
-
-    /* Circular Sync Button */
-    s->b_sync = mk_box(root, 202, 359, 48, 39, 20, C_BTN);
-    lv_obj_add_flag(s->b_sync, FL_CLICKABLE);
-    lv_obj_add_event_cb(s->b_sync, map_click, 0, s);
-    lv_obj_t *sr = mk_box(s->b_sync, 14, 9, 20, 20, 10, C_WHITE);
-    mk_box(sr, 4, 4, 12, 12, 6, C_BTN);
-    mk_box(s->b_sync, 29, 8, 7, 7, 4, C_WHITE);
 
     s->last_rx_tick = lv_tick_get();
     poll_map_file(s);
     update_controls(s);
-    s->timer = lv_timer_create(map_tick, 150, s);
+    s->timer = lv_timer_create(map_tick, 80, s);
     return s;
 }
 

@@ -1,0 +1,1540 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Fit3 Hub</title>
+<style>
+  :root {
+    --bg: #f2f2f7;
+    --card: #ffffff;
+    --text: #1c1c1e;
+    --text-sec: #8e8e93;
+    --sep: rgba(60, 60, 67, 0.14);
+    --field: rgba(118, 118, 128, 0.12);
+    --blue: #0a84ff;
+    --green: #30d158;
+    --red: #ff453a;
+    --glass: rgba(242, 242, 247, 0.78);
+    --r-card: 14px;
+    --r-icon: 16px;
+    --r-btn: 14px;
+    --r-field: 10px;
+    --r-pill: 99px;
+    --ease: cubic-bezier(.3, .8, .3, 1);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "SF Pro Text", Inter, system-ui, Roboto, sans-serif;
+    font-size: 17px;
+    line-height: 1.35;
+    -webkit-font-smoothing: antialiased;
+    width: 100%;
+    height: auto;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+
+  body {
+    padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+
+  button, input {
+    font-family: inherit;
+    font-size: inherit;
+    border: none;
+    outline: none;
+  }
+
+  button:focus-visible, input:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+
+  .tap {
+    transition: transform 0.18s var(--ease), opacity 0.18s var(--ease), background-color 0.2s var(--ease);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .tap:active {
+    transform: scale(0.96);
+  }
+
+  /* ---- Sticky Frosted Header ---- */
+  .header {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--glass);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    backdrop-filter: saturate(180%) blur(20px);
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 12px;
+    border-bottom: 0.5px solid var(--sep);
+  }
+
+  .back-btn {
+    display: none;
+    align-items: center;
+    gap: 3px;
+    background: transparent;
+    color: var(--blue);
+    font-size: 17px;
+    font-weight: 500;
+    padding: 2px 4px 6px 0;
+    margin-left: -4px;
+  }
+
+  .back-btn.visible {
+    display: inline-flex;
+  }
+
+  .back-btn svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .header-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .header-titles {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .header-title {
+    margin: 0;
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: -0.8px;
+    line-height: 1.08;
+    color: var(--text);
+  }
+
+  .header-sub {
+    margin: 3px 0 0;
+    font-size: 13px;
+    color: var(--text-sec);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: var(--r-pill);
+    background: rgba(142, 142, 147, 0.14);
+    color: var(--text-sec);
+    font-size: 13px;
+    font-weight: 600;
+    flex-shrink: 0;
+    margin-bottom: 4px;
+    transition: background-color 0.24s var(--ease), color 0.24s var(--ease);
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-sec);
+    transition: background-color 0.24s var(--ease), box-shadow 0.24s var(--ease);
+  }
+
+  .status-pill.active {
+    background: rgba(48, 209, 88, 0.16);
+    color: #1d9a42;
+  }
+
+  .status-pill.active .status-dot {
+    background: var(--green);
+    box-shadow: 0 0 0 4px rgba(48, 209, 88, 0.28);
+  }
+
+  .status-pill.error {
+    background: rgba(255, 69, 58, 0.15);
+    color: var(--red);
+  }
+
+  .status-pill.error .status-dot {
+    background: var(--red);
+    box-shadow: 0 0 0 4px rgba(255, 69, 58, 0.22);
+  }
+
+  /* ---- Main Container & Screens ---- */
+  .main {
+    max-width: 460px;
+    margin: 0 auto;
+    padding: 16px 16px 24px;
+    overflow-x: clip;
+  }
+
+  .screen {
+    display: none;
+  }
+
+  .screen.active {
+    display: block;
+    animation: screenIn 0.28s var(--ease) both;
+  }
+
+  @keyframes screenIn {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* ---- Section Headings & Grouped Cards ---- */
+  .sec-title {
+    margin: 22px 0 8px 4px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-sec);
+    letter-spacing: -0.1px;
+  }
+
+  .sec-title:first-child {
+    margin-top: 2px;
+  }
+
+  .sec-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin: 22px 4px 8px;
+  }
+
+  .sec-row .sec-title {
+    margin: 0;
+  }
+
+  .sec-meta {
+    font-size: 13px;
+    color: var(--text-sec);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .card {
+    background: var(--card);
+    border-radius: var(--r-card);
+    overflow: hidden;
+  }
+
+  .card-pad {
+    padding: 14px;
+  }
+
+  .footnote {
+    margin: 8px 6px 0;
+    font-size: 13px;
+    line-height: 1.38;
+    color: var(--text-sec);
+  }
+
+  /* ---- Tela 1: Seus Apps (3-col Squircle Grid) ---- */
+  .apps-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px 12px;
+    padding: 4px 2px 6px;
+  }
+
+  .app-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    background: transparent;
+    padding: 0;
+    color: var(--text);
+  }
+
+  .app-squircle {
+    width: 68px;
+    height: 68px;
+    border-radius: var(--r-icon);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.3),
+      0 6px 16px -6px rgba(0, 0, 0, 0.35);
+  }
+
+  .app-squircle svg {
+    width: 30px;
+    height: 30px;
+  }
+
+  .app-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    text-align: center;
+    line-height: 1.2;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .grad-blue   { background: linear-gradient(180deg, #3ba3ff 0%, #0a84ff 100%); }
+  .grad-purple { background: linear-gradient(180deg, #9d6bff 0%, #6e3aff 100%); }
+  .grad-green  { background: linear-gradient(180deg, #4cd964 0%, #24b34b 100%); }
+  .grad-pink   { background: linear-gradient(180deg, #ff6b81 0%, #ff3b5c 100%); }
+  .grad-orange { background: linear-gradient(180deg, #ffb340 0%, #ff8c00 100%); }
+  .grad-cyan   { background: linear-gradient(180deg, #47d1ff 0%, #0099e6 100%); }
+
+  /* ---- Grouped List Rows with 0.5px Inset Hairline ---- */
+  .list-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 14px;
+    position: relative;
+  }
+
+  .list-row + .list-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 64px;
+    height: 0.5px;
+    background: var(--sep);
+  }
+
+  .list-row.no-icon + .list-row.no-icon::before {
+    left: 14px;
+  }
+
+  .mini-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 9px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+
+  .mini-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .row-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .row-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.25;
+  }
+
+  .row-sub {
+    font-size: 13px;
+    color: var(--text-sec);
+    margin-top: 1px;
+    line-height: 1.25;
+  }
+
+  .pill-action {
+    flex-shrink: 0;
+    padding: 7px 15px;
+    border-radius: var(--r-pill);
+    background: var(--field);
+    color: var(--blue);
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .pill-action.done,
+  .pill-action:disabled {
+    background: rgba(142, 142, 147, 0.12);
+    color: var(--text-sec);
+    pointer-events: none;
+  }
+
+  /* ---- Inputs & Buttons ---- */
+  .field {
+    background: var(--field);
+    color: var(--text);
+    border-radius: var(--r-field);
+    padding: 10px 12px;
+    font-size: 16px;
+    height: 42px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .field::placeholder {
+    color: var(--text-sec);
+  }
+
+  .btn-primary {
+    background: var(--blue);
+    color: #ffffff;
+    border-radius: var(--r-btn);
+    height: 50px;
+    padding: 0 18px;
+    font-size: 16px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .btn-primary.danger {
+    background: var(--red);
+  }
+
+  .btn-secondary {
+    background: var(--field);
+    color: var(--blue);
+    border-radius: var(--r-btn);
+    height: 50px;
+    padding: 0 16px;
+    font-size: 16px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .btn-inline {
+    height: 42px;
+    border-radius: var(--r-field);
+    padding: 0 16px;
+    font-size: 15px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .btn-circle {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background: var(--blue);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .btn-circle svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  /* ---- Tela 2: To-Do ---- */
+  .todo-add-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .todo-time-input {
+    width: 78px;
+    flex-shrink: 0;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .todo-time-badge {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--blue);
+    font-variant-numeric: tabular-nums;
+    min-width: 46px;
+    flex-shrink: 0;
+  }
+
+  .todo-text {
+    flex: 1;
+    min-width: 0;
+    font-size: 16px;
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .todo-del {
+    background: transparent;
+    color: var(--red);
+    font-size: 22px;
+    line-height: 1;
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .empty-state {
+    padding: 22px 16px;
+    text-align: center;
+    font-size: 15px;
+    color: var(--text-sec);
+  }
+
+  /* ---- Tela 3: Live Map ---- */
+  .map-hero {
+    position: relative;
+    border-radius: 36px;
+    overflow: hidden;
+    background: #000000;
+    aspect-ratio: 256 / 402;
+    width: 100%;
+    max-width: 268px;
+    margin: 0 auto 14px;
+    border: 6px solid #2c2c2e;
+    box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.42);
+  }
+
+  .map-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    background: #1c1c1e;
+  }
+
+  .map-glass-banner {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    right: 12px;
+    padding: 9px 13px;
+    border-radius: 13px;
+    background: var(--glass);
+    -webkit-backdrop-filter: saturate(180%) blur(18px);
+    backdrop-filter: saturate(180%) blur(18px);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+    line-height: 1.25;
+  }
+
+  .map-route-pill {
+    display: none;
+    position: absolute;
+    top: 56px;
+    left: 12px;
+    right: 12px;
+    padding: 6px 12px;
+    border-radius: var(--r-pill);
+    background: rgba(10, 132, 255, 0.92);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .map-route-pill.visible {
+    display: block;
+  }
+
+  .speed-badge {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: rgba(28, 28, 30, 0.86);
+    border: 2.5px solid var(--green);
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+
+  .speed-val {
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .speed-unit {
+    font-size: 9px;
+    color: rgba(255, 255, 255, 0.72);
+    margin-top: 1px;
+  }
+
+  .map-actions {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+
+  .map-actions .btn-primary {
+    flex: 1.5;
+  }
+
+  .map-actions .btn-secondary {
+    flex: 0.85;
+  }
+
+  .dest-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .fav-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .fav-btn {
+    height: 38px;
+    border-radius: var(--r-field);
+    background: var(--field);
+    color: var(--blue);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  /* ---- iOS Segmented Control with Sliding Knob ---- */
+  .segmented {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--cols, 3), 1fr);
+    background: var(--field);
+    border-radius: 10px;
+    padding: 2px;
+    height: 36px;
+  }
+
+  .seg-knob {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    width: calc((100% - 4px) / var(--cols, 3));
+    background: var(--card);
+    border-radius: 8px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.08);
+    transition: transform 0.28s var(--ease);
+    transform: translateX(calc(var(--idx, 0) * 100%));
+    pointer-events: none;
+  }
+
+  .seg-btn {
+    position: relative;
+    z-index: 1;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 8px;
+    padding: 0 4px;
+    cursor: pointer;
+  }
+
+  /* ---- iOS Switch Row ---- */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    position: relative;
+  }
+
+  .switch-row + .switch-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 0;
+    height: 0.5px;
+    background: var(--sep);
+  }
+
+  .switch-label {
+    font-size: 15px;
+    color: var(--text);
+    line-height: 1.25;
+  }
+
+  .ios-switch {
+    position: relative;
+    width: 51px;
+    height: 31px;
+    flex-shrink: 0;
+  }
+
+  .ios-switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .ios-slider {
+    position: absolute;
+    inset: 0;
+    background: rgba(120, 120, 128, 0.28);
+    border-radius: var(--r-pill);
+    transition: background-color 0.24s var(--ease);
+    cursor: pointer;
+  }
+
+  .ios-slider::before {
+    content: "";
+    position: absolute;
+    width: 27px;
+    height: 27px;
+    left: 2px;
+    top: 2px;
+    background: #ffffff;
+    border-radius: 50%;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.18);
+    transition: transform 0.24s var(--ease);
+  }
+
+  .ios-switch input:checked + .ios-slider {
+    background: var(--green);
+  }
+
+  .ios-switch input:checked + .ios-slider::before {
+    transform: translateX(20px);
+  }
+
+  /* ---- Range Slider ---- */
+  .range-wrap {
+    padding: 12px 14px;
+  }
+
+  .range-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 14px;
+    margin-bottom: 8px;
+  }
+
+  .range-val {
+    color: var(--blue);
+    font-weight: 600;
+  }
+
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--blue);
+    height: 6px;
+  }
+
+  /* ---- Permission Rows ---- */
+  .perm-row {
+    width: 100%;
+    background: transparent;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px;
+    position: relative;
+  }
+
+  .perm-row + .perm-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 0;
+    height: 0.5px;
+    background: var(--sep);
+  }
+
+  .perm-badge {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: var(--r-pill);
+    flex-shrink: 0;
+  }
+
+  .perm-badge.ok {
+    background: rgba(48, 209, 88, 0.16);
+    color: #1d9a42;
+  }
+
+  .perm-badge.warn {
+    background: rgba(255, 149, 0, 0.16);
+    color: #c76f00;
+  }
+
+  /* ---- Watchface Screen ---- */
+  .wf-preview-wrap {
+    display: flex;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .wf-bezel {
+    width: 174px;
+    height: 270px;
+    padding: 7px;
+    border-radius: 28px;
+    background: #1c1c1e;
+    box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.35);
+  }
+
+  .wf-bezel img {
+    width: 100%;
+    height: 100%;
+    border-radius: 22px;
+    object-fit: cover;
+    display: block;
+    background: #000;
+  }
+
+  .color-dots {
+    display: flex;
+    gap: 10px;
+    padding: 4px 0;
+  }
+
+  .color-dot {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 2px solid rgba(60, 60, 67, 0.18);
+    cursor: pointer;
+  }
+
+  .color-dot.selected {
+    box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--blue);
+  }
+
+  .mt-10 { margin-top: 10px; }
+  .mt-14 { margin-top: 14px; }
+
+  /* ---- Toast ---- */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+    transform: translate(-50%, 16px);
+    background: rgba(28, 28, 30, 0.92);
+    color: #ffffff;
+    padding: 10px 18px;
+    border-radius: var(--r-pill);
+    font-size: 14px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 90;
+    max-width: calc(100vw - 32px);
+    text-align: center;
+    transition: opacity 0.24s var(--ease), transform 0.24s var(--ease);
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+  <!-- Sticky Frosted Header -->
+  <header class="header">
+    <button id="btnBackApps" class="back-btn tap" type="button" onclick="switchTab(0)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+      <span>Apps</span>
+    </button>
+    <div class="header-row">
+      <div class="header-titles">
+        <h1 id="headerTitle" class="header-title">Fit3 Hub</h1>
+        <p id="headerSub" class="header-sub">Galaxy Fit3 · Seus Apps</p>
+      </div>
+      <div id="statusPill" class="status-pill" aria-live="polite">
+        <span class="status-dot"></span>
+        <span id="statusText">Parado</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+
+    <!-- ==================== TELA 1: SEUS APPS (HUB) ==================== -->
+    <section id="screen-home" class="screen active">
+      <p class="sec-title">Seus apps</p>
+      <div class="apps-grid">
+        <button class="app-item tap" type="button" onclick="switchTab(1)">
+          <span class="app-squircle grad-blue">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
+          </span>
+          <span class="app-label">Live Map</span>
+        </button>
+
+        <button class="app-item tap" type="button" onclick="switchTab(3)">
+          <span class="app-squircle grad-purple">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          </span>
+          <span class="app-label">Watchface</span>
+        </button>
+
+        <button class="app-item tap" type="button" onclick="switchTab(2)">
+          <span class="app-squircle grad-green">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          </span>
+          <span class="app-label">To-Do</span>
+        </button>
+
+        <button class="app-item tap" type="button" onclick="openPhotoFace()">
+          <span class="app-squircle grad-pink">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          </span>
+          <span class="app-label">Foto Face</span>
+        </button>
+
+        <button class="app-item tap" type="button" onclick="bridge('pickF3x')">
+          <span class="app-squircle grad-orange">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </span>
+          <span class="app-label">Instalar .f3x</span>
+        </button>
+
+        <button class="app-item tap" type="button" onclick="openBluetooth()">
+          <span class="app-squircle grad-cyan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>
+          </span>
+          <span class="app-label">Bluetooth</span>
+        </button>
+      </div>
+
+      <p class="sec-title">Loja da pulseira</p>
+      <div class="card">
+        <div class="list-row">
+          <span class="mini-icon grad-blue">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/></svg>
+          </span>
+          <div class="row-text">
+            <div class="row-title">Live Map</div>
+            <div class="row-sub">Mapa ao vivo em tela cheia · Slot 0</div>
+          </div>
+          <button id="btnStoreMap" class="pill-action tap" type="button" onclick="installStore('f3x/fit3-map.f3x', 0, 'Live Map', 'btnStoreMap', 'Instalado')">Instalar</button>
+        </div>
+
+        <div class="list-row">
+          <span class="mini-icon grad-green">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          </span>
+          <div class="row-text">
+            <div class="row-title">To-Do</div>
+            <div class="row-sub">Checklist sincronizável · Slot 1</div>
+          </div>
+          <button id="btnStoreTodo" class="pill-action tap" type="button" onclick="installStore('f3x/fit3-todo.f3x', 1, 'To-Do', 'btnStoreTodo', 'Instalado')">Instalar</button>
+        </div>
+
+        <div class="list-row">
+          <span class="mini-icon grad-purple">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          </span>
+          <div class="row-text">
+            <div class="row-title">Watchface App</div>
+            <div class="row-sub">Mostrador customizado · Slot 2</div>
+          </div>
+          <button id="btnStoreWf" class="pill-action tap" type="button" onclick="installStore('f3x/fit3-watchface.f3x', 2, 'Watchface', 'btnStoreWf', 'Instalado')">Instalar</button>
+        </div>
+
+        <div class="list-row">
+          <span class="mini-icon grad-orange">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          </span>
+          <div class="row-text">
+            <div class="row-title">Dicionário PT-BR</div>
+            <div class="row-sub">Autocompletar e swipe do teclado Q2</div>
+          </div>
+          <button id="btnStoreDict" class="pill-action tap" type="button" onclick="installStoreFile('f3x/pt_dict.bin', '/user/pt_dict.bin', 'Dicionário PT-BR', 'btnStoreDict', 'Enviado')">Enviar</button>
+        </div>
+      </div>
+      <p id="storeStatus" class="footnote">Apps .f3x embutidos no Hub: toque em Instalar para enviar ou atualizar direto na pulseira sem PC.</p>
+    </section>
+
+    <!-- ==================== TELA 2: TO-DO ==================== -->
+    <section id="screen-todo" class="screen">
+      <p class="sec-title">Nova tarefa</p>
+      <div class="card card-pad">
+        <div class="todo-add-row">
+          <input id="todoTimeInput" class="field todo-time-input" type="text" maxlength="5" placeholder="14:30" aria-label="Horário" />
+          <input id="todoTextInput" class="field" type="text" placeholder="Nova tarefa..." aria-label="Descrição da tarefa" />
+          <button id="btnAddTodo" class="btn-circle tap" type="button" onclick="addTodo()" aria-label="Adicionar tarefa">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="sec-row">
+        <p class="sec-title">Suas tarefas</p>
+        <span id="todoCounter" class="sec-meta">0 de 16 tarefas</span>
+      </div>
+      <div id="todoList" class="card"></div>
+
+      <button id="btnSendTodo" class="btn-primary tap mt-14" type="button" onclick="sendTodo()">Enviar para a pulseira</button>
+      <p id="todoStatus" class="footnote">Depois de enviar, abra o app To-Do na pulseira ou toque em Sync.</p>
+    </section>
+
+    <!-- ==================== TELA 3: LIVE MAP ==================== -->
+    <section id="screen-map" class="screen">
+      <div class="map-hero">
+        <img id="mapPreviewImg" class="map-preview-img" alt="Prévia do mapa na pulseira" />
+        <div id="mapRouteBadge" class="map-route-pill"></div>
+        <div id="mapNavBanner" style="display:none"></div>
+        <span id="mapSpeedVal" style="display:none">0</span>
+      </div>
+
+      <div class="map-actions">
+        <button id="btnToggleMap" class="btn-primary tap" type="button" onclick="bridge('toggleSync')">Iniciar mapa</button>
+        <button id="btnTestMap" class="btn-secondary tap" type="button" onclick="bridge('sendTestFrame')">Testar</button>
+      </div>
+
+      <p class="sec-title">Destino rápido</p>
+      <div class="card card-pad">
+        <div class="dest-row">
+          <input id="destInput" class="field" type="text" placeholder="Digite endereço ou local..." aria-label="Endereço ou local" />
+          <button class="btn-primary btn-inline tap" style="width:auto" type="button" onclick="goDest()">Ir</button>
+        </div>
+        <div class="fav-row">
+          <button id="btnFavCasa" class="fav-btn tap" type="button">Casa</button>
+          <button id="btnFavTrab" class="fav-btn tap" type="button">Trabalho</button>
+          <button class="fav-btn tap" type="button" onclick="bridge('clearRoute')">Limpar</button>
+        </div>
+      </div>
+
+      <p class="sec-title">Economia de bateria</p>
+      <div class="card card-pad">
+        <div id="segSpeed" class="segmented" style="--cols:3; --idx:0">
+          <div class="seg-knob"></div>
+          <button class="seg-btn" type="button" onclick="setIntervalOpt(0)">Turbo</button>
+          <button class="seg-btn" type="button" onclick="setIntervalOpt(1)">Fluido</button>
+          <button class="seg-btn" type="button" onclick="setIntervalOpt(3)">Eco</button>
+        </div>
+        <p id="speedHelp" class="footnote" style="margin:8px 2px 0">Turbo 0,3 s · Fluido 1 s · Eco 3 s</p>
+      </div>
+
+      <div class="card mt-10">
+        <label class="switch-row">
+          <span class="switch-label">Pular envio parado (semáforo)</span>
+          <span class="ios-switch"><input id="swSmartSkip" type="checkbox" onchange="pushBool('smart_skip', this.checked)" /><span class="ios-slider"></span></span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">Modo estrada (só perto de curvas)</span>
+          <span class="ios-switch"><input id="swTurnsOnly" type="checkbox" onchange="pushBool('turns_only_eco', this.checked)" /><span class="ios-slider"></span></span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">Tela acesa automática durante rota</span>
+          <span class="ios-switch"><input id="swAutoKeepOn" type="checkbox" onchange="pushBool('auto_keep_on', this.checked)" /><span class="ios-slider"></span></span>
+        </label>
+      </div>
+
+      <p class="sec-title">Visual e navegação</p>
+      <div class="card">
+        <label class="switch-row">
+          <span class="switch-label">Visão 2.5D em trajeto (estilo Waze)</span>
+          <span class="ios-switch"><input id="swView25D" type="checkbox" onchange="pushBool('view_25d', this.checked)" /><span class="ios-slider"></span></span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">Auto-zoom pela velocidade</span>
+          <span class="ios-switch"><input id="swAutoZoom" type="checkbox" onchange="pushBool('auto_zoom', this.checked)" /><span class="ios-slider"></span></span>
+        </label>
+        <div class="range-wrap" style="border-top:0.5px solid var(--sep)">
+          <div class="range-head">
+            <span>Zoom manual</span>
+            <span id="zoomValLabel" class="range-val">17 · Ruas</span>
+          </div>
+          <input id="zoomRange" type="range" min="14" max="19" value="17" oninput="onZoomInput(this.value)" onchange="onZoomCommit(this.value)" />
+        </div>
+        <div class="card-pad" style="border-top:0.5px solid var(--sep)">
+          <div id="segTheme" class="segmented" style="--cols:3; --idx:0">
+            <div class="seg-knob"></div>
+            <button class="seg-btn" type="button" onclick="setMapTheme('dark', 0)">AMOLED</button>
+            <button class="seg-btn" type="button" onclick="setMapTheme('sun', 1)">Sol forte</button>
+            <button class="seg-btn" type="button" onclick="setMapTheme('minimal', 2)">Minimal</button>
+          </div>
+          <div class="dest-row mt-10" style="margin-bottom:0">
+            <input id="mapboxInput" class="field" type="text" placeholder="Mapbox token opcional (pk.eyJ1...)" aria-label="Token Mapbox" />
+            <button class="btn-primary btn-inline tap" style="width:auto" type="button" onclick="saveMapbox()">Usar</button>
+          </div>
+        </div>
+      </div>
+
+      <p class="sec-title">Alerta de limite de velocidade</p>
+      <div class="card card-pad">
+        <div id="segLimit" class="segmented" style="--cols:4; --idx:0">
+          <div class="seg-knob"></div>
+          <button class="seg-btn" type="button" onclick="setSpeedLim(0, 0)">Off</button>
+          <button class="seg-btn" type="button" onclick="setSpeedLim(60, 1)">60</button>
+          <button class="seg-btn" type="button" onclick="setSpeedLim(80, 2)">80</button>
+          <button class="seg-btn" type="button" onclick="setSpeedLim(100, 3)">100</button>
+        </div>
+      </div>
+
+      <p class="sec-title">Automação Google Maps e Waze</p>
+      <div class="card">
+        <label class="switch-row">
+          <span class="switch-label">Enviar automaticamente ao abrir rota</span>
+          <span class="ios-switch"><input id="swAutoMaps" type="checkbox" onchange="pushBool('auto_start_maps', this.checked)" /><span class="ios-slider"></span></span>
+        </label>
+        <button class="perm-row tap" type="button" onclick="bridge('openNotifPerm')">
+          <span class="switch-label">Leitura Google Maps e Waze</span>
+          <span id="badgeNotif" class="perm-badge warn">Ativar</span>
+        </button>
+        <button class="perm-row tap" type="button" onclick="bridge('openBatteryPerm')">
+          <span class="switch-label">Segundo plano automático</span>
+          <span id="badgeBattery" class="perm-badge warn">Liberar</span>
+        </button>
+        <button class="perm-row tap" type="button" onclick="bridge('openBgLocPerm')">
+          <span class="switch-label">GPS com tela bloqueada</span>
+          <span id="badgeBgLoc" class="perm-badge warn">Ativar</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== TELA 4: WATCHFACE & BLUETOOTH ==================== -->
+    <section id="screen-wf" class="screen">
+      <div class="card">
+        <div class="wf-preview-wrap">
+          <div class="wf-bezel">
+            <img id="wfPreviewImg" alt="Prévia da watchface" />
+          </div>
+        </div>
+      </div>
+
+      <p class="sec-title">Watchface nativa (seletor oficial)</p>
+      <div class="card card-pad">
+        <div class="map-actions" style="margin-bottom:12px">
+          <button class="btn-primary btn-inline tap" type="button" onclick="bridge('pickWfPhoto')">Foto da galeria</button>
+          <button class="btn-secondary btn-inline tap" type="button" onclick="bridge('clearWfPhoto')">Sem foto</button>
+        </div>
+
+        <p class="sec-title" style="margin:6px 0 6px 2px">Layout</p>
+        <div id="segWfLay" class="segmented" style="--cols:3; --idx:0">
+          <div class="seg-knob"></div>
+          <button class="seg-btn" type="button" onclick="setWfOpt('layout', 0)">Empilhado</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('layout', 1)">Horizontal</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('layout', 2)">Minimal</button>
+        </div>
+
+        <p class="sec-title" style="margin:12px 0 6px 2px">Fonte dos números</p>
+        <div id="segWfFont" class="segmented" style="--cols:4; --idx:0">
+          <div class="seg-knob"></div>
+          <button class="seg-btn" type="button" onclick="setWfOpt('font', 0)">Moderno</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('font', 1)">Digital</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('font', 2)">Elegante</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('font', 3)">Fino</button>
+        </div>
+
+        <p class="sec-title" style="margin:12px 0 6px 2px">Posição do relógio</p>
+        <div id="segWfPos" class="segmented" style="--cols:3; --idx:0">
+          <div class="seg-knob"></div>
+          <button class="seg-btn" type="button" onclick="setWfOpt('pos', 0)">Topo</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('pos', 1)">Centro</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('pos', 2)">Base</button>
+        </div>
+
+        <p class="sec-title" style="margin:12px 0 6px 2px">Cor de destaque</p>
+        <div id="wfColorRow" class="color-dots">
+          <button class="color-dot tap" style="background:#0a84ff" type="button" onclick="setWfColor(0)" aria-label="Azul"></button>
+          <button class="color-dot tap" style="background:#30d158" type="button" onclick="setWfColor(1)" aria-label="Verde"></button>
+          <button class="color-dot tap" style="background:#f5b932" type="button" onclick="setWfColor(2)" aria-label="Ouro"></button>
+          <button class="color-dot tap" style="background:#ff5555" type="button" onclick="setWfColor(3)" aria-label="Coral"></button>
+          <button class="color-dot tap" style="background:#ffffff" type="button" onclick="setWfColor(4)" aria-label="Branco"></button>
+        </div>
+
+        <p class="sec-title" style="margin:12px 0 6px 2px">Slot no seletor nativo</p>
+        <div id="segWfSlot" class="segmented" style="--cols:3; --idx:0">
+          <div class="seg-knob"></div>
+          <button class="seg-btn" type="button" onclick="setWfOpt('slot', 1)">Slot 1</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('slot', 2)">Slot 2</button>
+          <button class="seg-btn" type="button" onclick="setWfOpt('slot', 3)">Slot 3</button>
+        </div>
+      </div>
+
+      <div class="card mt-10">
+        <label class="switch-row">
+          <span class="switch-label">Mostrar passos e BPM nativos</span>
+          <span class="ios-switch"><input id="swWfMetrics" type="checkbox" checked onchange="setWfOpt('metrics', this.checked ? 1 : 0)" /><span class="ios-slider"></span></span>
+        </label>
+      </div>
+
+      <button id="btnSendHubWf" class="btn-primary tap mt-14" type="button" onclick="bridge('sendHubWatchface')">Enviar para o app Watchface (Hub)</button>
+      <button id="btnSendWf" class="btn-secondary tap mt-10" style="width:100%" type="button" onclick="bridge('sendWatchface')">Instalar no seletor nativo (requer reiniciar)</button>
+      <button id="btnRestoreWf" class="btn-secondary tap mt-10" style="width:100%; color:var(--red)" type="button" onclick="bridge('restoreWfManager')">Restaurar Galaxy Wearable (limpar slots custom)</button>
+      <p id="wfStatus" class="footnote">O botão azul envia instantaneamente para o app Watchface no Hub sem afetar o Galaxy Wearable. Se o Galaxy Wearable parou de trocar mostradores, toque em "Restaurar Galaxy Wearable" e reinicie a pulseira.</p>
+
+      <p id="btAnchor" class="sec-title">Galaxy Fit3 e Bluetooth</p>
+      <div class="card card-pad">
+        <div class="dest-row">
+          <input id="macInput" class="field" type="text" placeholder="AA:BB:CC:DD:EE:FF" aria-label="Endereço MAC Bluetooth" />
+          <button class="btn-secondary btn-inline tap" type="button" onclick="saveMac()">Salvar</button>
+        </div>
+        <button class="btn-secondary tap" style="width:100%; height:44px" type="button" onclick="bridge('pickF3x')">Instalar arquivo .f3x do celular</button>
+        <p id="f3xStatus" class="footnote" style="margin:8px 2px 0">Escolha qualquer arquivo .f3x no celular para instalar direto no Hub.</p>
+      </div>
+    </section>
+
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+  let activeTab = 0;
+  let toastTimer = null;
+  let pendingStoreBtn = null;
+  let pendingStoreDoneLabel = 'Instalado';
+
+  function bridge(fn, ...args) {
+    if (window.Fit3Bridge && typeof window.Fit3Bridge[fn] === 'function') {
+      return window.Fit3Bridge[fn](...args);
+    }
+    return null;
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  function switchTab(idx) {
+    activeTab = idx;
+    const screens = ['screen-home', 'screen-map', 'screen-todo', 'screen-wf'];
+    screens.forEach((id, i) => {
+      document.getElementById(id).classList.toggle('active', i === idx);
+    });
+    document.getElementById('btnBackApps').classList.toggle('visible', idx !== 0);
+    const titles = [
+      ['Fit3 Hub', 'Galaxy Fit3 · Seus Apps'],
+      ['Live Map', 'Navegação GPS no pulso'],
+      ['To-Do', 'Checklist sincronizável'],
+      ['Watchface', 'Seletor nativo e Bluetooth']
+    ];
+    document.getElementById('headerTitle').textContent = titles[idx][0];
+    document.getElementById('headerSub').textContent = titles[idx][1];
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    bridge('onTabChanged', idx);
+  }
+
+  function openPhotoFace() {
+    switchTab(3);
+    bridge('pickWfPhoto');
+  }
+
+  function openBluetooth() {
+    switchTab(3);
+    setTimeout(() => {
+      document.getElementById('btAnchor').scrollIntoView({ behavior: 'smooth' });
+    }, 80);
+  }
+
+  // ---- Store ----
+  function installStore(assetPath, slot, label, btnId, doneLabel) {
+    pendingStoreBtn = btnId;
+    pendingStoreDoneLabel = doneLabel;
+    const btn = document.getElementById(btnId);
+    if (btn) btn.textContent = '...';
+    bridge('installBundledF3x', assetPath, slot, label);
+  }
+
+  function installStoreFile(assetPath, remotePath, label, btnId, doneLabel) {
+    pendingStoreBtn = btnId;
+    pendingStoreDoneLabel = doneLabel;
+    const btn = document.getElementById(btnId);
+    if (btn) btn.textContent = '...';
+    bridge('installBundledFile', assetPath, remotePath, label);
+  }
+
+  window.onStoreResult = function(msg, ok) {
+    document.getElementById('storeStatus').textContent = msg;
+    if (pendingStoreBtn) {
+      const btn = document.getElementById(pendingStoreBtn);
+      if (btn) {
+        if (ok) {
+          btn.textContent = pendingStoreDoneLabel;
+          btn.classList.add('done');
+          btn.disabled = true;
+        } else {
+          btn.textContent = pendingStoreDoneLabel === 'Enviado' ? 'Enviar' : 'Instalar';
+        }
+      }
+      pendingStoreBtn = null;
+    }
+    showToast(ok ? msg.split('(')[0].trim() : 'Falha na transferência Bluetooth');
+  };
+
+  // ---- To-Do ----
+  function addTodo() {
+    const tEl = document.getElementById('todoTimeInput');
+    const txtEl = document.getElementById('todoTextInput');
+    const txt = txtEl.value.trim();
+    if (!txt) return;
+    bridge('addTodo', tEl.value.trim(), txt);
+    tEl.value = '';
+    txtEl.value = '';
+  }
+
+  function sendTodo() {
+    bridge('sendTodo');
+  }
+
+  window.renderTodos = function(items) {
+    document.getElementById('todoCounter').textContent = `${items.length} de 16 tarefas`;
+    const box = document.getElementById('todoList');
+    if (!items.length) {
+      box.innerHTML = '<div class="empty-state">Nenhuma tarefa. Adicione a primeira acima.</div>';
+      return;
+    }
+    box.innerHTML = items.map((it, idx) => `
+      <div class="list-row no-icon">
+        <span class="todo-time-badge">${escapeHtml(it.time || (idx + 1) + '.')}</span>
+        <span class="todo-text">${escapeHtml(it.title)}</span>
+        <button class="todo-del tap" type="button" onclick="bridge('deleteTodo', ${idx})" aria-label="Remover tarefa">×</button>
+      </div>
+    `).join('');
+  };
+
+  window.onTodoStatus = function(msg, toast) {
+    document.getElementById('todoStatus').textContent = msg;
+    if (toast) showToast(toast);
+  };
+
+  // ---- Live Map ----
+  function goDest() {
+    const q = document.getElementById('destInput').value.trim();
+    if (q) bridge('routeTo', q);
+  }
+
+  // Long press for Casa / Trabalho favorites
+  function bindFavBtn(id, key, label) {
+    const el = document.getElementById(id);
+    let lpTimer = null;
+    let didLong = false;
+    el.addEventListener('pointerdown', () => {
+      didLong = false;
+      lpTimer = setTimeout(() => {
+        didLong = true;
+        const q = document.getElementById('destInput').value.trim();
+        bridge('saveFavorite', key, q, label);
+      }, 550);
+    });
+    const cancel = () => clearTimeout(lpTimer);
+    el.addEventListener('pointerup', () => {
+      clearTimeout(lpTimer);
+      if (!didLong) bridge('useFavorite', key, label);
+    });
+    el.addEventListener('pointerleave', cancel);
+    el.addEventListener('pointercancel', cancel);
+  }
+  bindFavBtn('btnFavCasa', 'fav_casa', 'Casa');
+  bindFavBtn('btnFavTrab', 'fav_trab', 'Trabalho');
+
+  function setIntervalOpt(val) {
+    const idx = val === 0 ? 0 : (val === 1 ? 1 : 2);
+    document.getElementById('segSpeed').style.setProperty('--idx', idx);
+    bridge('setIntervalSec', val);
+  }
+
+  function pushBool(key, val) {
+    bridge('setBoolSetting', key, val);
+  }
+
+  function zoomLabelText(z) {
+    const names = { 14: 'Cidade', 15: 'Bairro', 16: 'Avenidas', 17: 'Ruas', 18: 'Perto', 19: 'Ultra perto' };
+    return `${z} · ${names[z] || 'Ruas'}`;
+  }
+
+  function onZoomInput(val) {
+    document.getElementById('zoomValLabel').textContent = zoomLabelText(parseInt(val, 10));
+  }
+
+  function onZoomCommit(val) {
+    bridge('setZoom', parseInt(val, 10));
+  }
+
+  function setMapTheme(id, idx) {
+    document.getElementById('segTheme').style.setProperty('--idx', idx);
+    bridge('setMapTheme', id);
+  }
+
+  function saveMapbox() {
+    bridge('setMapboxToken', document.getElementById('mapboxInput').value.trim());
+  }
+
+  function setSpeedLim(lim, idx) {
+    document.getElementById('segLimit').style.setProperty('--idx', idx);
+    bridge('setSpeedLimit', lim);
+  }
+
+  // ---- Watchface ----
+  function setWfOpt(key, val) {
+    if (key === 'layout') document.getElementById('segWfLay').style.setProperty('--idx', val);
+    if (key === 'font') document.getElementById('segWfFont').style.setProperty('--idx', val);
+    if (key === 'pos') document.getElementById('segWfPos').style.setProperty('--idx', val);
+    if (key === 'slot') document.getElementById('segWfSlot').style.setProperty('--idx', val - 1);
+    bridge('setWfOption', key, val);
+  }
+
+  function setWfColor(idx) {
+    document.querySelectorAll('#wfColorRow .color-dot').forEach((d, i) => d.classList.toggle('selected', i === idx));
+    bridge('setWfOption', 'color', idx);
+  }
+
+  function saveMac() {
+    bridge('setMac', document.getElementById('macInput').value.trim());
+  }
+
+  // ---- Native -> Web State Sync ----
+  window.applyState = function(s) {
+    const pill = document.getElementById('statusPill');
+    const stxt = document.getElementById('statusText');
+    pill.classList.remove('active', 'error');
+    if (s.running) {
+      if (s.isErr) { pill.classList.add('error'); stxt.textContent = 'Reconectando'; }
+      else { pill.classList.add('active'); stxt.textContent = 'Ativo'; }
+    } else {
+      stxt.textContent = 'Parado';
+    }
+
+    const btnToggle = document.getElementById('btnToggleMap');
+    btnToggle.textContent = s.running ? 'Parar mapa' : 'Iniciar mapa';
+    btnToggle.classList.toggle('danger', !!s.running);
+
+    if (s.navBanner) document.getElementById('mapNavBanner').textContent = s.navBanner;
+    const rb = document.getElementById('mapRouteBadge');
+    if (s.routeBadge) { rb.textContent = s.routeBadge; rb.classList.add('visible'); }
+    else { rb.classList.remove('visible'); }
+
+    if (typeof s.speedKmh === 'number') {
+      document.getElementById('mapSpeedVal').textContent = String(s.speedKmh);
+    }
+
+    // Controls
+    if (typeof s.interval === 'number') {
+      const idx = s.interval === 0 ? 0 : (s.interval === 1 ? 1 : 2);
+      document.getElementById('segSpeed').style.setProperty('--idx', idx);
+    }
+    if (typeof s.zoom === 'number') {
+      document.getElementById('zoomRange').value = s.zoom;
+      document.getElementById('zoomValLabel').textContent = zoomLabelText(s.zoom);
+    }
+    if (s.theme) {
+      const idx = s.theme === 'sun' ? 1 : (s.theme === 'minimal' ? 2 : 0);
+      document.getElementById('segTheme').style.setProperty('--idx', idx);
+    }
+    if (typeof s.speedLimit === 'number') {
+      const mapIdx = { 0: 0, 60: 1, 80: 2, 100: 3 };
+      document.getElementById('segLimit').style.setProperty('--idx', mapIdx[s.speedLimit] || 0);
+    }
+
+    setChecked('swSmartSkip', s.smartSkip);
+    setChecked('swTurnsOnly', s.turnsOnly);
+    setChecked('swAutoKeepOn', s.autoKeepOn);
+    setChecked('swView25D', s.view25D);
+    setChecked('swAutoZoom', s.autoZoom);
+    setChecked('swAutoMaps', s.autoMaps);
+
+    if (typeof s.mapboxToken === 'string' && document.activeElement !== document.getElementById('mapboxInput')) {
+      document.getElementById('mapboxInput').value = s.mapboxToken;
+    }
+    if (typeof s.mac === 'string' && document.activeElement !== document.getElementById('macInput')) {
+      document.getElementById('macInput').value = s.mac;
+    }
+
+    setPermBadge('badgeNotif', s.notifOk, 'Ativa', 'Ativar');
+    setPermBadge('badgeBattery', s.batOk, 'Ativo', 'Liberar');
+    setPermBadge('badgeBgLoc', s.bgLocOk, 'Ativo', 'Ativar');
+  };
+
+  window.setMapPreview = function(dataUrl) {
+    document.getElementById('mapPreviewImg').src = dataUrl;
+  };
+
+  window.setWfPreview = function(dataUrl) {
+    document.getElementById('wfPreviewImg').src = dataUrl;
+  };
+
+  window.onWfStatus = function(msg, toast) {
+    document.getElementById('wfStatus').textContent = msg;
+    if (toast) showToast(toast);
+  };
+
+  window.onF3xStatus = function(msg, toast) {
+    document.getElementById('f3xStatus').textContent = msg;
+    if (toast) showToast(toast);
+  };
+
+  window.onToast = function(msg) { showToast(msg); };
+
+  function setChecked(id, val) {
+    if (typeof val === 'boolean') document.getElementById(id).checked = val;
+  }
+
+  function setPermBadge(id, ok, okTxt, warnTxt) {
+    const el = document.getElementById(id);
+    if (!el || typeof ok !== 'boolean') return;
+    el.textContent = ok ? okTxt : warnTxt;
+    el.className = 'perm-badge ' + (ok ? 'ok' : 'warn');
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    bridge('onWebReady');
+  });
+</script>
+</body>
+</html>

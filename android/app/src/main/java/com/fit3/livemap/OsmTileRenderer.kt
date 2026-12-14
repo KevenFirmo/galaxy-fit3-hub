@@ -4,9 +4,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.LruCache
 import java.io.File
 import java.io.FileOutputStream
@@ -29,6 +37,7 @@ import kotlin.math.tan
  */
 class OsmTileRenderer(
     private val diskCacheDir: File? = null,
+    private val tokenProvider: () -> String = { MapSyncService.mapboxToken },
     private val onTileLoaded: (() -> Unit)? = null
 ) {
 
@@ -62,12 +71,16 @@ class OsmTileRenderer(
         navActive: Boolean = false,
         turnCode: Int = 0,
         distTurnM: Int = 0,
+        streetName: String = "",
         overSpeed: Boolean = false,
-        nonBlocking: Boolean = false
+        nonBlocking: Boolean = false,
+        view25D: Boolean = false
     ): Bitmap {
+        val use25D = view25D && (navActive || futureRoute.size >= 2)
         val bmp = Bitmap.createBitmap(F3mEncoder.MAP_W, F3mEncoder.MAP_H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        canvas.drawColor(if (theme == MapTheme.SUN) Color.rgb(245, 245, 242) else Color.rgb(18, 22, 28))
+        val bgCol = if (theme == MapTheme.SUN) Color.rgb(245, 245, 242) else Color.BLACK
+        canvas.drawColor(bgCol)
 
         val n = 2.0.pow(zoom.toDouble())
         val xExact = lonToTileX(lon, n)
@@ -79,33 +92,135 @@ class OsmTileRenderer(
         val pyInTile = ((yExact - tileY) * 256.0).toFloat()
 
         val centerX = F3mEncoder.MAP_W / 2f
-        val centerY = F3mEncoder.MAP_H / 2f
-
-        canvas.save()
-        canvas.scale(1.35f, 1.35f, centerX, centerY)
-        if (trackUp) {
-            canvas.rotate(-headingDeg, centerX, centerY)
-        }
+        var arrowX = centerX
+        var arrowY = 270f
+        val centerY = 270f
 
         val hideLabels = (zoom <= 15 || zoom >= 18 || theme == MapTheme.MINIMAL)
         val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-        var drawnCount = 0
-        for (dx in -1..1) {
-            for (dy in -1..1) {
-                val tile = fetchTile(zoom, tileX + dx, tileY + dy, theme, hideLabels, nonBlocking = nonBlocking)
-                if (tile != null) {
-                    canvas.drawBitmap(tile, centerX - pxInTile + dx * 256f, centerY - pyInTile + dy * 256f, tilePaint)
-                    drawnCount++
+
+        if (use25D) {
+            // Render flat rotated map at proportional 256:402 aspect (320x480) to avoid any squashing
+            val flatW = 320
+            val flatH = 480
+            val flatBmp = Bitmap.createBitmap(flatW, flatH, Bitmap.Config.ARGB_8888)
+            val fc = Canvas(flatBmp)
+            fc.drawColor(bgCol)
+
+            val fcx = flatW / 2f
+            val fcy = flatH * 0.67f
+            fc.save()
+            if (trackUp) fc.rotate(-headingDeg, fcx, fcy)
+
+            var drawnCount = 0
+            for (dx in -1..1) {
+                for (dy in -1..1) {
+                    val tile = fetchTile(zoom, tileX + dx, tileY + dy, theme, hideLabels, nonBlocking = nonBlocking)
+                    if (tile != null) {
+                        fc.drawBitmap(tile, fcx - pxInTile + dx * 256f, fcy - pyInTile + dy * 256f, tilePaint)
+                        drawnCount++
+                    }
                 }
             }
-        }
-        // If cache was completely cold on first frame, wait for center tile synchronously once
-        if (nonBlocking && drawnCount == 0) {
-            val centerTile = fetchTile(zoom, tileX, tileY, theme, hideLabels, nonBlocking = false)
-            if (centerTile != null) {
-                canvas.drawBitmap(centerTile, centerX - pxInTile, centerY - pyInTile, tilePaint)
+            if (nonBlocking && drawnCount == 0) {
+                val centerTile = fetchTile(zoom, tileX, tileY, theme, hideLabels, nonBlocking = false)
+                if (centerTile != null) fc.drawBitmap(centerTile, fcx - pxInTile, fcy - pyInTile, tilePaint)
             }
+            if (futureRoute.size >= 2) {
+                val remaining = trimRouteAhead(futureRoute, lat, lon)
+                if (remaining.size >= 2) {
+                    drawPolyline(fc, remaining, n, xExact, yExact, fcx, fcy, theme, isPrimary = true)
+                }
+            }
+            if (destination != null) {
+                val dx = fcx + ((lonToTileX(destination.lon, n) - xExact) * 256.0).toFloat()
+                val dy = fcy + ((latToTileY(destination.lat, n) - yExact) * 256.0).toFloat()
+                val pinFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 72, 72) }
+                val pinStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 2.5f
+                }
+                fc.drawCircle(dx, dy, 8f, pinFill)
+                fc.drawCircle(dx, dy, 8f, pinStroke)
+            }
+            fc.restore()
+
+            // Proportional 2.5D trapezoid (preserves true 1:1 street aspect ratio without squashing!)
+            val m = Matrix()
+            val src = floatArrayOf(
+                0f, 48f,                   // top-left (slightly wider horizon)
+                flatW.toFloat(), 48f,      // top-right
+                flatW - 34f, flatH.toFloat(), // bottom-right
+                34f, flatH.toFloat()       // bottom-left
+            )
+            val dst = floatArrayOf(
+                0f, 0f,
+                F3mEncoder.MAP_W.toFloat(), 0f,
+                F3mEncoder.MAP_W.toFloat(), F3mEncoder.MAP_H.toFloat(),
+                0f, F3mEncoder.MAP_H.toFloat()
+            )
+            m.setPolyToPoly(src, 0, dst, 0, 4)
+            canvas.drawBitmap(flatBmp, m, tilePaint)
+            flatBmp.recycle()
+
+            // Map exact user position through the 2.5D matrix so arrow stays glued to the road/route
+            val mappedUser = floatArrayOf(fcx, fcy)
+            m.mapPoints(mappedUser)
+            arrowX = mappedUser[0]
+            arrowY = mappedUser[1]
+        } else {
+            // Native 1:1 pixel scale for maximum razor sharpness on the 256x402 Fit3 AMOLED
+            canvas.save()
+            if (trackUp) {
+                canvas.rotate(-headingDeg, centerX, centerY)
+            }
+
+            var drawnCount = 0
+            for (dx in -1..1) {
+                for (dy in -1..1) {
+                    val tile = fetchTile(zoom, tileX + dx, tileY + dy, theme, hideLabels, nonBlocking = nonBlocking)
+                    if (tile != null) {
+                        canvas.drawBitmap(tile, centerX - pxInTile + dx * 256f, centerY - pyInTile + dy * 256f, tilePaint)
+                        drawnCount++
+                    }
+                }
+            }
+            if (nonBlocking && drawnCount == 0) {
+                val centerTile = fetchTile(zoom, tileX, tileY, theme, hideLabels, nonBlocking = false)
+                if (centerTile != null) {
+                    canvas.drawBitmap(centerTile, centerX - pxInTile, centerY - pyInTile, tilePaint)
+                }
+            }
+
+            // Draw past GPS breadcrumb trail only as a subtle thin line when no route is active
+            if (trail.size >= 2 && futureRoute.isEmpty() && !navActive) {
+                drawPolyline(canvas, trail, n, xExact, yExact, centerX, centerY, theme, isPrimary = false)
+            }
+
+            // Draw remaining future OSRM route ahead (trimmed to user's current position)
+            if (futureRoute.size >= 2) {
+                val remaining = trimRouteAhead(futureRoute, lat, lon)
+                if (remaining.size >= 2) {
+                    drawPolyline(canvas, remaining, n, xExact, yExact, centerX, centerY, theme, isPrimary = true)
+                }
+            }
+
+            // Draw red destination pin
+            if (destination != null) {
+                val dx = centerX + ((lonToTileX(destination.lon, n) - xExact) * 256.0).toFloat()
+                val dy = centerY + ((latToTileY(destination.lat, n) - yExact) * 256.0).toFloat()
+                val pinFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 72, 72) }
+                val pinStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2.5f
+                }
+                canvas.drawCircle(dx, dy, 8f, pinFill)
+                canvas.drawCircle(dx, dy, 8f, pinStroke)
+            }
+
+            canvas.restore()
         }
+
         // Pre-fetch surrounding ring in background so walking/driving never hits a blank tile
         if (nonBlocking) {
             for (dx in -2..2) {
@@ -117,50 +232,39 @@ class OsmTileRenderer(
             }
         }
 
-        // Draw past GPS breadcrumb trail only as a subtle thin line when no route is active
-        if (trail.size >= 2 && futureRoute.isEmpty() && !navActive) {
-            drawPolyline(canvas, trail, n, xExact, yExact, centerX, centerY, theme, isPrimary = false)
-        }
+        // Note: only draw real street-snapped OSRM routes (never a fake geometric L-line over buildings)
 
-        // Draw remaining future OSRM route ahead (trimmed to user's current position)
-        if (futureRoute.size >= 2) {
-            val remaining = trimRouteAhead(futureRoute, lat, lon)
-            if (remaining.size >= 2) {
-                drawPolyline(canvas, remaining, n, xExact, yExact, centerX, centerY, theme, isPrimary = true)
+        // Top & bottom AMOLED vignette gradients (matches 256x402 Apple/Fit3 reference)
+        if (theme != MapTheme.SUN) {
+            val topGrad = Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, 100f,
+                    Color.argb(218, 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP
+                )
             }
-        }
+            canvas.drawRect(0f, 0f, F3mEncoder.MAP_W.toFloat(), 100f, topGrad)
 
-        // Draw red destination pin
-        if (destination != null) {
-            val dx = centerX + ((lonToTileX(destination.lon, n) - xExact) * 256.0).toFloat()
-            val dy = centerY + ((latToTileY(destination.lat, n) - yExact) * 256.0).toFloat()
-            val pinFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 72, 72) }
-            val pinStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 2.5f
+            val botGrad = Paint().apply {
+                shader = LinearGradient(
+                    0f, 402f, 0f, 290f,
+                    Color.argb(230, 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP
+                )
             }
-            canvas.drawCircle(dx, dy, 8f, pinFill)
-            canvas.drawCircle(dx, dy, 8f, pinStroke)
+            canvas.drawRect(0f, 290f, F3mEncoder.MAP_W.toFloat(), 402f, botGrad)
         }
 
-        canvas.restore()
+        // Green position arrow with subtle halo glued to exact road/route position
+        drawUserArrow(canvas, arrowX, arrowY, if (trackUp) 0f else headingDeg, tilted25D = use25D)
 
-        // If navigation is active but no full OSRM route is loaded yet, draw a crisp blue
-        // forward guidance route line matching the upcoming turn direction & distance!
-        if (navActive && futureRoute.size < 2) {
-            drawNavGuidanceBlueLine(canvas, centerX, centerY, turnCode, distTurnM, theme)
-        }
+        // Top centered speed pill (x=78, y=16, w=100, h=38, rx=19)
+        drawTopSpeedPill(canvas, speedKmh, overSpeed)
 
-        // Crisp user heading arrow
-        drawUserArrow(canvas, centerX, centerY, if (trackUp) 0f else headingDeg)
+        // Top-right North compass (cx=226, cy=44, r=14)
+        drawNorthCompass(canvas, 226f, 44f, if (trackUp) -headingDeg else 0f, theme)
 
-        // Rotating North (N) compass pill in top-right corner
-        drawNorthCompass(canvas, F3mEncoder.MAP_W - 24f, 24f, if (trackUp) -headingDeg else 0f, theme)
-
-        // Round speed badge in bottom-left corner when moving (turns bright red on overspeed!)
-        if (speedKmh > 0) {
-            drawSpeedBadge(canvas, 26f, F3mEncoder.MAP_H - 26f, speedKmh, theme, overSpeed)
+        // Bottom turn-by-turn card (x=14, y=312, w=228, h=78, rx=26)
+        if (navActive || streetName.isNotBlank()) {
+            drawBottomTurnCard(canvas, turnCode, distTurnM, streetName)
         }
 
         return bmp
@@ -168,21 +272,39 @@ class OsmTileRenderer(
 
     private fun trimRouteAhead(pts: List<GeoPoint>, lat: Double, lon: Double): List<GeoPoint> {
         if (pts.size < 2) return pts
-        var bestIdx = 0
+        // Project user position onto the nearest route SEGMENT (not vertex) so the line
+        // stays 100% glued to the real road and never cuts diagonally across buildings!
+        var bestSeg = 0
+        var bestT = 0.0
         var bestDist2 = Double.MAX_VALUE
-        for (i in pts.indices) {
-            val dLat = pts[i].lat - lat
-            val dLon = pts[i].lon - lon
-            val d2 = dLat * dLat + dLon * dLon
+        for (i in 0 until pts.lastIndex) {
+            val ax = pts[i].lon
+            val ay = pts[i].lat
+            val bx = pts[i + 1].lon
+            val by = pts[i + 1].lat
+            val abx = bx - ax
+            val aby = by - ay
+            val ab2 = abx * abx + aby * aby
+            val t = if (ab2 > 1e-14) {
+                (((lon - ax) * abx + (lat - ay) * aby) / ab2).coerceIn(0.0, 1.0)
+            } else 0.0
+            val px = ax + t * abx
+            val py = ay + t * aby
+            val dx = lon - px
+            val dy = lat - py
+            val d2 = dx * dx + dy * dy
             if (d2 < bestDist2) {
                 bestDist2 = d2
-                bestIdx = i
+                bestSeg = i
+                bestT = t
             }
         }
-        val out = ArrayList<GeoPoint>(pts.size - bestIdx + 1)
-        out.add(GeoPoint(lat, lon))
-        val startIdx = (bestIdx + 1).coerceAtMost(pts.lastIndex)
-        for (i in startIdx until pts.size) {
+        val a = pts[bestSeg]
+        val b = pts[bestSeg + 1]
+        val snap = GeoPoint(a.lat + bestT * (b.lat - a.lat), a.lon + bestT * (b.lon - a.lon))
+        val out = ArrayList<GeoPoint>(pts.size - bestSeg)
+        out.add(snap)
+        for (i in (bestSeg + 1) until pts.size) {
             out.add(pts[i])
         }
         return out
@@ -218,18 +340,18 @@ class OsmTileRenderer(
                 }
             }
         }
-        // Note: canvas is already scaled 1.35x, so keep strokes crisp & proportional to street width
+        // Bright cyan route (#32D2FF) at native 1:1 scale (13px dark casing + 8px cyan core)
         val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (theme == MapTheme.SUN) Color.rgb(90, 165, 255) else Color.rgb(105, 190, 255)
+            color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = if (isPrimary) 5.5f else 2.6f
+            strokeWidth = if (isPrimary) 13.0f else 4.0f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (theme == MapTheme.SUN) Color.rgb(20, 96, 240) else Color.rgb(45, 130, 255)
+            color = Color.rgb(50, 210, 255)
             style = Paint.Style.STROKE
-            strokeWidth = if (isPrimary) 3.4f else 1.5f
+            strokeWidth = if (isPrimary) 8.0f else 2.2f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -292,16 +414,16 @@ class OsmTileRenderer(
             }
         }
         val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (theme == MapTheme.SUN) Color.rgb(90, 165, 255) else Color.rgb(105, 190, 255)
+            color = if (theme == MapTheme.SUN) Color.rgb(18, 52, 110) else Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = 7.5f
+            strokeWidth = 16f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (theme == MapTheme.SUN) Color.rgb(20, 96, 240) else Color.rgb(45, 130, 255)
+            color = if (theme == MapTheme.SUN) Color.rgb(10, 132, 255) else Color.rgb(50, 210, 255)
             style = Paint.Style.STROKE
-            strokeWidth = 4.5f
+            strokeWidth = 9f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -311,54 +433,123 @@ class OsmTileRenderer(
 
     private fun drawNorthCompass(canvas: Canvas, cx: Float, cy: Float, northAngleDeg: Float, theme: MapTheme) {
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (theme == MapTheme.SUN) Color.rgb(32, 38, 48) else Color.rgb(34, 42, 54)
+            color = Color.argb(235, 28, 28, 30)
         }
-        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f
-        }
-        canvas.drawCircle(cx, cy, 15f, bg)
-        canvas.drawCircle(cx, cy, 15f, border)
+        canvas.drawCircle(cx, cy, 14f, bg)
 
-        // Red north dot orbiting the rim
+        // Red north dot orbiting the rim (cx=226, cy=32 -> r=12)
         val rad = Math.toRadians((northAngleDeg - 90f).toDouble())
         val nx = cx + (12f * cos(rad)).toFloat()
         val ny = cy + (12f * sin(rad)).toFloat()
-        canvas.drawCircle(nx, ny, 3.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 72, 72) })
+        canvas.drawCircle(nx, ny, 2.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 69, 58) })
 
         val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 14f
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("N", cx, cy + 5f, txt)
+        canvas.drawText("N", cx, cy + 5.5f, txt)
     }
 
-    private fun drawSpeedBadge(canvas: Canvas, cx: Float, cy: Float, speedKmh: Int, theme: MapTheme, overSpeed: Boolean) {
+    private fun drawTopSpeedPill(canvas: Canvas, speedKmh: Int, overSpeed: Boolean) {
+        val pillRect = RectF(78f, 16f, 178f, 54f)
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = when {
-                overSpeed -> Color.rgb(225, 40, 40)
-                theme == MapTheme.SUN -> Color.rgb(32, 38, 48)
-                else -> Color.rgb(34, 42, 54)
+            color = if (overSpeed) Color.argb(242, 255, 69, 58) else Color.argb(235, 28, 28, 30)
+        }
+        canvas.drawRoundRect(pillRect, 19f, 19f, bg)
+
+        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 25f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.RIGHT
+        }
+        val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (overSpeed) Color.argb(220, 255, 255, 255) else Color.rgb(152, 152, 159)
+            textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+        }
+        canvas.drawText(speedKmh.toString(), 117f, 43f, numPaint)
+        canvas.drawText("km/h", 121f, 43f, unitPaint)
+    }
+
+    private fun drawBottomTurnCard(canvas: Canvas, turnCode: Int, distTurnM: Int, streetName: String) {
+        val cardRect = RectF(14f, 312f, 242f, 390f)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(245, 28, 28, 30)
+        }
+        canvas.drawRoundRect(cardRect, 26f, 26f, bg)
+
+        // Blue maneuver circle (cx=53, cy=351, r=25)
+        val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(10, 132, 255)
+        }
+        canvas.drawCircle(53f, 351f, 25f, circlePaint)
+
+        // White rounded-cap turn icon inside circle (origin 33, 331 -> 40x40 box)
+        val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 4.8f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        canvas.save()
+        canvas.translate(33f, 331f)
+        val p = Path()
+        when (turnCode) {
+            2 -> { // Left turn
+                p.moveTo(27f, 31f); p.lineTo(27f, 21f); p.quadTo(27f, 14f, 20f, 14f); p.lineTo(10f, 14f)
+                p.moveTo(15f, 7f); p.lineTo(8f, 14f); p.lineTo(15f, 21f)
+            }
+            3 -> { // Right turn (matches reference SVG)
+                p.moveTo(13f, 31f); p.lineTo(13f, 21f); p.quadTo(13f, 14f, 20f, 14f); p.lineTo(30f, 14f)
+                p.moveTo(25f, 7f); p.lineTo(32f, 14f); p.lineTo(25f, 21f)
+            }
+            4 -> { // Slight left
+                p.moveTo(24f, 31f); p.lineTo(24f, 21f); p.lineTo(13f, 10f)
+                p.moveTo(13f, 18f); p.lineTo(13f, 10f); p.lineTo(21f, 10f)
+            }
+            5 -> { // Slight right
+                p.moveTo(16f, 31f); p.lineTo(16f, 21f); p.lineTo(27f, 10f)
+                p.moveTo(19f, 10f); p.lineTo(27f, 10f); p.lineTo(27f, 18f)
+            }
+            6 -> { // U-turn
+                p.moveTo(27f, 31f); p.lineTo(27f, 15f); p.quadTo(27f, 9f, 20f, 9f); p.quadTo(13f, 9f, 13f, 15f); p.lineTo(13f, 25f)
+                p.moveTo(8f, 20f); p.lineTo(13f, 26f); p.lineTo(18f, 20f)
+            }
+            else -> { // Straight / Default
+                p.moveTo(20f, 31f); p.lineTo(20f, 9f)
+                p.moveTo(13f, 16f); p.lineTo(20f, 9f); p.lineTo(27f, 16f)
             }
         }
-        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (overSpeed) Color.WHITE else Color.rgb(0, 224, 130)
-            style = Paint.Style.STROKE
-            strokeWidth = 2.5f
-        }
-        canvas.drawCircle(cx, cy, 19f, bg)
-        canvas.drawCircle(cx, cy, 19f, border)
+        canvas.drawPath(p, iconPaint)
+        canvas.restore()
 
-        val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
+        val distStr = when {
+            distTurnM <= 0 -> "Siga"
+            distTurnM < 25 -> "Agora"
+            distTurnM >= 1000 -> String.format("%.1f km", distTurnM / 1000f)
+            else -> "$distTurnM m"
         }
-        canvas.drawText(speedKmh.toString(), cx, cy + 6f, txt)
+        val distPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 30f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = -0.03f
+        }
+        canvas.drawText(distStr, 90f, 349f, distPaint)
+
+        val streetPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(152, 152, 159)
+            textSize = 16.5f
+            typeface = Typeface.DEFAULT
+        }
+        val label = streetName.ifBlank { "Navegando" }
+        val ellipsized = TextUtils.ellipsize(label, streetPaint, 142f, TextUtils.TruncateAt.END).toString()
+        canvas.drawText(ellipsized, 90f, 374f, streetPaint)
     }
 
     private fun lonToTileX(lon: Double, n: Double): Double = (lon + 180.0) / 360.0 * n
@@ -368,24 +559,30 @@ class OsmTileRenderer(
         return (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
     }
 
-    private fun drawUserArrow(canvas: Canvas, cx: Float, cy: Float, headingDeg: Float) {
+    private fun drawUserArrow(canvas: Canvas, cx: Float, cy: Float, headingDeg: Float, tilted25D: Boolean = false) {
         canvas.save()
+        // Soft green pulse halo (#30d158) matching Fit3 reference SVG
+        val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(68, 48, 209, 88) }
+        canvas.drawCircle(cx, cy, 22f, halo)
+        if (tilted25D) {
+            canvas.scale(1.04f, 0.84f, cx, cy)
+        }
         canvas.rotate(headingDeg, cx, cy)
         val path = Path().apply {
-            moveTo(cx, cy - 23f)
-            lineTo(cx + 17f, cy + 17f)
-            lineTo(cx, cy + 9f)
-            lineTo(cx - 17f, cy + 17f)
+            moveTo(cx, cy - 18f)
+            lineTo(cx + 13f, cy + 15f)
+            lineTo(cx, cy + 7f)
+            lineTo(cx - 13f, cy + 15f)
             close()
         }
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 224, 130)
+            color = Color.rgb(48, 209, 88)
             style = Paint.Style.FILL
         }
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = 3.2f
+            strokeWidth = 3f
             strokeJoin = Paint.Join.ROUND
         }
         canvas.drawPath(path, fill)
@@ -393,32 +590,47 @@ class OsmTileRenderer(
         canvas.restore()
     }
 
+    private fun mapboxStyleFor(theme: MapTheme): String = when (theme) {
+        MapTheme.SUN -> "mapbox/streets-v12"
+        MapTheme.MINIMAL -> "mapbox/dark-v11"
+        MapTheme.DARK -> "mapbox/dark-v11"
+    }
+
     private fun fetchTile(z: Int, x: Int, y: Int, theme: MapTheme, hideLabels: Boolean, nonBlocking: Boolean = false): Bitmap? {
         val maxTile = 1 shl z
         if (y < 0 || y >= maxTile) return null
         val wrappedX = ((x % maxTile) + maxTile) % maxTile
-        val key = "${theme.id}/${if (hideLabels) "nl" else "lb"}/$z/$wrappedX/$y"
+        val mbToken = tokenProvider().trim()
+        val useMb = mbToken.startsWith("pk.")
+        val prefix = if (useMb) "mb2/${theme.id}" else "esri2/${theme.id}/${if (hideLabels) "nl" else "lb"}"
+        val key = "$prefix/$z/$wrappedX/$y"
         cache.get(key)?.let { return it }
 
-        // 1. Try disk cache for raw OSM tile (fast offline / tunnel support)
-        val rawFile = diskCacheDir?.let { File(it, "osm_${z}_${wrappedX}_${y}.png") }
+        val rawFile = diskCacheDir?.let {
+            val tag = if (useMb) "mb2_${theme.id}" else "esri2"
+            File(it, "${tag}_${z}_${wrappedX}_${y}.png")
+        }
         var raw: Bitmap? = if (rawFile != null && rawFile.exists()) {
             BitmapFactory.decodeFile(rawFile.absolutePath)
         } else {
             null
         }
 
-        // 2. Download from OpenStreetMap if not cached on disk
         if (raw == null) {
             if (nonBlocking) {
                 prefetchTileAsync(z, wrappedX, y, theme, hideLabels)
                 return null
             }
-            raw = downloadTile(z, wrappedX, y, rawFile)
+            raw = downloadTile(z, wrappedX, y, theme, mbToken, rawFile)
         }
 
         val src = raw ?: return null
-        val styled = stylizeTile(src, theme, hideLabels)
+        // Mapbox navigation-night/day tiles already have gorgeous native styling!
+        val styled = if (useMb) {
+            if (src.width == 256 && src.height == 256) src else Bitmap.createScaledBitmap(src, 256, 256, true)
+        } else {
+            stylizeEsriTile(src, theme, hideLabels)
+        }
         if (styled !== src) src.recycle()
         cache.put(key, styled)
         return styled
@@ -428,20 +640,30 @@ class OsmTileRenderer(
         val maxTile = 1 shl z
         if (y < 0 || y >= maxTile) return
         val wrappedX = ((x % maxTile) + maxTile) % maxTile
-        val key = "${theme.id}/${if (hideLabels) "nl" else "lb"}/$z/$wrappedX/$y"
+        val mbToken = tokenProvider().trim()
+        val useMb = mbToken.startsWith("pk.")
+        val prefix = if (useMb) "mb2/${theme.id}" else "esri2/${theme.id}/${if (hideLabels) "nl" else "lb"}"
+        val key = "$prefix/$z/$wrappedX/$y"
         if (cache.get(key) != null) return
         if (!inFlight.add(key)) return
 
         fetchExecutor.execute {
             try {
-                val rawFile = diskCacheDir?.let { File(it, "osm_${z}_${wrappedX}_${y}.png") }
+                val rawFile = diskCacheDir?.let {
+                    val tag = if (useMb) "mb2_${theme.id}" else "esri2"
+                    File(it, "${tag}_${z}_${wrappedX}_${y}.png")
+                }
                 val raw = if (rawFile != null && rawFile.exists()) {
                     BitmapFactory.decodeFile(rawFile.absolutePath)
                 } else {
-                    downloadTile(z, wrappedX, y, rawFile)
+                    downloadTile(z, wrappedX, y, theme, mbToken, rawFile)
                 }
                 if (raw != null) {
-                    val styled = stylizeTile(raw, theme, hideLabels)
+                    val styled = if (useMb) {
+                        if (raw.width == 256 && raw.height == 256) raw else Bitmap.createScaledBitmap(raw, 256, 256, true)
+                    } else {
+                        stylizeEsriTile(raw, theme, hideLabels)
+                    }
                     if (styled !== raw) raw.recycle()
                     cache.put(key, styled)
                     onTileLoaded?.invoke()
@@ -453,18 +675,22 @@ class OsmTileRenderer(
         }
     }
 
-    private fun downloadTile(z: Int, wrappedX: Int, y: Int, rawFile: File?): Bitmap? {
-        val urls = listOf(
-            "https://tile.openstreetmap.org/$z/$wrappedX/$y.png",
-            "https://a.tile.openstreetmap.fr/osmfr/$z/$wrappedX/$y.png"
-        )
+    private fun downloadTile(z: Int, wrappedX: Int, y: Int, theme: MapTheme, mbToken: String, rawFile: File?): Bitmap? {
+        val urls = buildList {
+            if (mbToken.startsWith("pk.")) {
+                val style = mapboxStyleFor(theme)
+                add("https://api.mapbox.com/styles/v1/$style/tiles/256/$z/$wrappedX/$y?access_token=$mbToken")
+            }
+            add("https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$wrappedX")
+            add("https://tile.openstreetmap.org/$z/$wrappedX/$y.png")
+        }
         for (u in urls) {
             try {
                 val conn = (URL(u).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4500
                     readTimeout = 4500
-                    setRequestProperty("User-Agent", "Fit3LiveMap/1.0 (Android; GalaxyFit3)")
-                    setRequestProperty("Accept", "image/png")
+                    setRequestProperty("User-Agent", "Fit3LiveMap/2.0 (Android; GalaxyFit3)")
+                    setRequestProperty("Accept", "image/*")
                 }
                 if (conn.responseCode == 200) {
                     val bytes = conn.inputStream.use { it.readBytes() }
@@ -486,29 +712,34 @@ class OsmTileRenderer(
         return null
     }
 
-    private fun stylizeTile(src: Bitmap, theme: MapTheme, hideLabels: Boolean): Bitmap {
+    /** Smoothly styles Esri World Street Map without hard-threshold speckles or jagged edges. */
+    private fun stylizeEsriTile(src: Bitmap, theme: MapTheme, hideLabels: Boolean): Bitmap {
         val w = src.width
         val h = src.height
+
+        // Daylight (Sol Forte): preserve Esri's original crisp Apple/Google-like colors with gentle contrast
+        if (theme == MapTheme.SUN) {
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val contrast = 1.12f
+            val offset = (-0.5f * contrast + 0.5f) * 255f
+            val cm = ColorMatrix(
+                floatArrayOf(
+                    contrast, 0f, 0f, 0f, offset,
+                    0f, contrast, 0f, 0f, offset,
+                    0f, 0f, contrast, 0f, offset,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
+            c.drawBitmap(src, 0f, 0f, p)
+            return out
+        }
+
+        // AMOLED Dark & Minimal: smooth continuous dark-mode transform (zero orange speckles, zero jagged lines)
         val px = IntArray(w * h)
         src.getPixels(px, 0, w, 0, 0, w, h)
-
-        val isSun = theme == MapTheme.SUN
         val isMin = theme == MapTheme.MINIMAL
-
-        val cLand = if (isSun) Color.rgb(245, 245, 242) else Color.rgb(18, 22, 28)
-        val cBuilding = if (isSun) Color.rgb(218, 220, 224) else if (isMin || hideLabels) cLand else Color.rgb(34, 42, 54)
-        val cPark = if (isSun) Color.rgb(178, 226, 184) else Color.rgb(24, 62, 44)
-        val cWater = if (isSun) Color.rgb(142, 198, 245) else Color.rgb(18, 56, 94)
-        val cRoadMinor = if (isSun) Color.rgb(130, 138, 150) else Color.rgb(104, 116, 134)
-        val cRoadPrimary = if (isSun) Color.rgb(32, 38, 48) else Color.rgb(164, 174, 190)
-        val cHighway = if (isSun) Color.rgb(220, 128, 0) else Color.rgb(235, 185, 65)
-        // Suppress noisy street/POI text labels at very far (<=15) or very close (>=18) zoom
-        val cLabel = when {
-            hideLabels && isSun -> cBuilding
-            hideLabels -> Color.rgb(52, 60, 72)
-            isSun -> Color.rgb(18, 22, 28)
-            else -> Color.rgb(200, 210, 222)
-        }
 
         for (i in px.indices) {
             val c = px[i]
@@ -516,16 +747,35 @@ class OsmTileRenderer(
             val g = (c shr 8) and 0xFF
             val b = c and 0xFF
             val lum = (r * 3 + g * 6 + b) / 10
+            val maxC = maxOf(r, maxOf(g, b))
+            val minC = minOf(r, minOf(g, b))
+            val sat = maxC - minC
 
             px[i] = when {
-                r >= 249 && g >= 249 && b >= 249 -> cRoadPrimary
-                b > r + 18 && b > g + 5 -> cWater
-                r > b + 28 && r > 180 -> cHighway
-                g > r + 10 && g > b + 10 && lum > 140 -> cPark
-                lum < 125 -> cLabel
-                lum < 185 -> cRoadMinor
-                lum < 228 -> cBuilding
-                else -> cLand
+                b > r + 14 && b > g + 4 -> Color.rgb(18, 56, 94)             // water
+                g > r + 6 && g > b + 12 && lum > 150 -> Color.rgb(24, 62, 44) // parks
+                sat < 16 && lum > 224 -> {                                    // smooth white roads -> silver-slate
+                    val t = (lum - 224) / 31f
+                    val v = (76 + t * 92).toInt().coerceIn(76, 172)
+                    Color.rgb((v - 6).coerceAtLeast(0), v, (v + 12).coerceAtMost(255))
+                }
+                lum < 150 -> {                                                // road borders & labels
+                    if (hideLabels && lum < 95) {
+                        Color.rgb(34, 42, 54)
+                    } else {
+                        val t = (150 - lum) / 150f
+                        val v = (84 + t * 116).toInt().coerceIn(84, 200)
+                        Color.rgb(v, (v + 5).coerceAtMost(255), (v + 12).coerceAtMost(255))
+                    }
+                }
+                else -> {                                                     // warm land & buildings -> deep AMOLED
+                    if (isMin) {
+                        Color.rgb(18, 22, 28)
+                    } else {
+                        val v = (18 + ((245 - lum.coerceAtMost(245)) / 95f) * 18).toInt().coerceIn(18, 36)
+                        Color.rgb(v, v + 4, v + 10)
+                    }
+                }
             }
         }
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)

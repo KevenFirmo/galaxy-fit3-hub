@@ -35,6 +35,10 @@ class NavNotificationListener : NotificationListenerService() {
         @Volatile
         var onNavChanged: (() -> Unit)? = null
 
+        fun clearNav() {
+            current = LiveNavState(active = false)
+        }
+
         private val NAV_PACKAGES = setOf(
             "com.google.android.apps.maps",
             "com.waze"
@@ -129,16 +133,44 @@ class NavNotificationListener : NotificationListenerService() {
             updatedAtMs = System.currentTimeMillis()
         )
 
-        val changed = next.street != current.street ||
+        val changed = !current.active ||
+            next.street != current.street ||
             next.turnCode != current.turnCode ||
             kotlin.math.abs(next.distTurnM - current.distTurnM) >= 15
         current = next
+        MapSyncService.cancelPendingStop()
 
         maybeAutoStartSync()
 
         if (changed) {
             onNavChanged?.invoke()
         }
+    }
+
+    private fun isNavigationNotification(sbn: StatusBarNotification): Boolean {
+        if (sbn.packageName !in NAV_PACKAGES) return false
+        val notif = sbn.notification ?: return false
+        val extras = notif.extras ?: return false
+
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim()
+        val sub = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty().trim()
+        val info = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString().orEmpty().trim()
+
+        if (title.isBlank() && text.isBlank() && bigText.isBlank()) return false
+
+        val primary = listOf(title, text, bigText).joinToString(" ")
+        val metaLine = listOf(sub, info, text).joinToString(" ")
+        val distTurn = parseDistanceMeters(title).takeIf { it > 0 }
+            ?: parseDistanceMeters(text).takeIf { it > 0 }
+            ?: parseDistanceMeters(bigText)
+        val etaMin = parseEtaMinutes(metaLine)
+        val turnCode = inferTurnCode(primary)
+
+        return sbn.isOngoing ||
+            notif.category == Notification.CATEGORY_NAVIGATION ||
+            distTurn > 0 || etaMin > 0 || turnCode > 0
     }
 
     private fun maybeAutoStartSync() {
@@ -171,9 +203,30 @@ class NavNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn != null && sbn.packageName in NAV_PACKAGES) {
+            val stillNavigating = try {
+                activeNotifications?.any { other ->
+                    other.key != sbn.key && isNavigationNotification(other)
+                } == true
+            } catch (_: Exception) {
+                false
+            }
+            if (stillNavigating) return
+
+            val wasActive = current.active
             current = LiveNavState(active = false)
-            if (MapSyncService.isRunning && MapSyncService.wasAutoStarted) {
-                stopService(Intent(this, MapSyncService::class.java))
+            if (wasActive) {
+                MapSyncService.clearRouteState()
+                if (MapSyncService.isRunning) {
+                    if (MapSyncService.wasAutoStarted) {
+                        MapSyncService.finishRouteAndStop()
+                    } else {
+                        MapSyncService.triggerImmediateUpdate()
+                    }
+                }
+                onNavChanged?.invoke()
+            } else if (MapSyncService.isRunning && MapSyncService.wasAutoStarted) {
+                MapSyncService.clearRouteState()
+                MapSyncService.finishRouteAndStop()
             }
         }
     }

@@ -99,10 +99,76 @@ class Fit3RfcommClient(private val adapter: BluetoothAdapter) {
         sendAscii(out, "32")
         expectAscii(inp, "320")
 
-        Thread.sleep(120)
+        Thread.sleep(250)
 
         sendAscii(out, "34")
         expectAscii(inp, "340")
+    }
+
+    /**
+     * Reads a file from the Galaxy Fit3 over RFCOMM using the 061/062 export protocol.
+     * Returns null if the file does not exist on the watch.
+     */
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    fun readFile(macAddress: String, remotePath: String, maxBytes: Int = 2 * 1024 * 1024): ByteArray? {
+        val normMac = macAddress.uppercase()
+        return try {
+            val sock = ensureSocket(normMac)
+            readOnSocket(sock, remotePath, maxBytes)
+        } catch (_: IOException) {
+            close()
+            val sock = ensureSocket(normMac)
+            readOnSocket(sock, remotePath, maxBytes)
+        }
+    }
+
+    private fun readOnSocket(sock: BluetoothSocket, remotePath: String, maxBytes: Int): ByteArray? {
+        val inp = sock.inputStream
+        val out = sock.outputStream
+        drain(inp)
+
+        val cmd = ("061" + remotePath).toByteArray(Charsets.US_ASCII) + byteArrayOf(0)
+        out.write(cmd)
+        out.flush()
+
+        val hdr = readExactBytes(inp, 5)
+        if (hdr[0].toInt() != 0x40) {
+            drain(inp)
+            return null
+        }
+        val total = ByteBuffer.wrap(hdr, 1, 4).order(ByteOrder.BIG_ENDIAN).int
+        if (total < 0 || total > maxBytes) throw IOException("Invalid remote size: $total")
+
+        val outBuf = java.io.ByteArrayOutputStream(total)
+        while (outBuf.size() < total) {
+            sendAscii(out, "062")
+            val bh = readExactBytes(inp, 5)
+            if (bh[0].toInt() != 0x40) throw IOException("Unexpected block header")
+            val blen = ByteBuffer.wrap(bh, 1, 4).order(ByteOrder.BIG_ENDIAN).int
+            if (blen <= 0) break
+            val chunk = readExactBytes(inp, blen)
+            readExactBytes(inp, 4) // checksum
+            outBuf.write(chunk)
+        }
+        // Closing 062 to end export cleanly
+        sendAscii(out, "062")
+        Thread.sleep(80)
+        drain(inp)
+        return outBuf.toByteArray()
+    }
+
+    private fun readExactBytes(inp: InputStream, count: Int): ByteArray {
+        val buf = ByteArray(count)
+        var got = 0
+        val deadline = System.currentTimeMillis() + 15_000L
+        while (got < count) {
+            if (System.currentTimeMillis() > deadline) throw IOException("Timeout reading $count bytes")
+            val n = inp.read(buf, got, count - got)
+            if (n < 0) throw IOException("Watch closed RFCOMM connection")
+            got += n
+        }
+        return buf
     }
 
     @SuppressLint("MissingPermission")
